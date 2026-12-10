@@ -23,6 +23,11 @@ local ESCAPES = {
     b = "\b", f = "\f", n = "\n", r = "\r", t = "\t",
 }
 
+--- Deepest array/object nesting accepted. Each level is a Lua call frame, so an
+-- adversarial `[[[[...` would otherwise overflow the stack and raise, breaking
+-- the never-raises contract below. Real responses nest three levels at most.
+Json.MAX_DEPTH = 512
+
 local function skip_whitespace(str, pos)
     local _, last = str:find("^[ \t\r\n]*", pos)
     return (last or pos - 1) + 1
@@ -63,13 +68,17 @@ local function parse_string(str, pos)
         -- An escape sequence.
         local code = str:sub(stop + 1, stop + 1)
         if code == "u" then
-            local hex = tonumber(str:sub(stop + 2, stop + 5), 16)
-            if not hex then return nil, pos, "bad \\u escape" end
+            -- Exactly four hex digits: tonumber() alone also accepts a sign
+            -- or surrounding spaces, and "\u-001" would come out as -1.
+            local digits = str:sub(stop + 2, stop + 5)
+            if not digits:match("^%x%x%x%x$") then return nil, pos, "bad \\u escape" end
+            local hex = tonumber(digits, 16)
             i = stop + 6
             -- A high surrogate must be joined with the low one that follows,
             -- or non-BMP characters (emoji in station names, and there are
             -- plenty) come out as mojibake.
-            if hex >= 0xD800 and hex <= 0xDBFF and str:sub(i, i + 1) == "\\u" then
+            if hex >= 0xD800 and hex <= 0xDBFF and str:sub(i, i + 1) == "\\u"
+                and str:sub(i + 2, i + 5):match("^%x%x%x%x$") then
                 local low = tonumber(str:sub(i + 2, i + 5), 16)
                 if low and low >= 0xDC00 and low <= 0xDFFF then
                     hex = 0x10000 + (hex - 0xD800) * 0x400 + (low - 0xDC00)
@@ -84,11 +93,11 @@ local function parse_string(str, pos)
     end
 end
 
-local function parse_array(str, pos)
+local function parse_array(str, pos, depth)
     local arr, i = {}, skip_whitespace(str, pos + 1)
     if str:sub(i, i) == "]" then return arr, i + 1 end
     while true do
-        local value, next_pos, err = parse_value(str, i)
+        local value, next_pos, err = parse_value(str, i, depth)
         if err then return nil, pos, err end
         arr[#arr + 1] = (value == nil) and Json.null or value
         i = skip_whitespace(str, next_pos)
@@ -99,7 +108,7 @@ local function parse_array(str, pos)
     end
 end
 
-local function parse_object(str, pos)
+local function parse_object(str, pos, depth)
     local obj, i = {}, skip_whitespace(str, pos + 1)
     if str:sub(i, i) == "}" then return obj, i + 1 end
     while true do
@@ -109,7 +118,7 @@ local function parse_object(str, pos)
         i = skip_whitespace(str, next_pos)
         if str:sub(i, i) ~= ":" then return nil, pos, "expected : after key" end
         local value
-        value, next_pos, err = parse_value(str, skip_whitespace(str, i + 1))
+        value, next_pos, err = parse_value(str, skip_whitespace(str, i + 1), depth)
         if err then return nil, pos, err end
         -- A null object value is left absent rather than stored as a sentinel:
         -- `station.geo_lat` being nil is exactly what the callers test for.
@@ -122,10 +131,14 @@ local function parse_object(str, pos)
     end
 end
 
-parse_value = function(str, pos)
+parse_value = function(str, pos, depth)
     local char = str:sub(pos, pos)
-    if char == "{" then return parse_object(str, pos) end
-    if char == "[" then return parse_array(str, pos) end
+    if char == "{" or char == "[" then
+        depth = (depth or 0) + 1
+        if depth > Json.MAX_DEPTH then return nil, pos, "nesting too deep at " .. pos end
+        if char == "{" then return parse_object(str, pos, depth) end
+        return parse_array(str, pos, depth)
+    end
     if char == '"' then return parse_string(str, pos) end
     if str:sub(pos, pos + 3) == "true" then return true, pos + 4 end
     if str:sub(pos, pos + 4) == "false" then return false, pos + 5 end

@@ -85,3 +85,33 @@ describe("Station:to_item", function()
         assert_.equal("uuid-1", item.station_uuid)
     end)
 end)
+
+describe("Station with malformed fields", function()
+    it("describes a record whose text fields are the wrong type", function()
+        local station = Station.from_api(record{
+            countrycode = true, codec = {}, tags = 5, name = {},
+        })
+        local ok, text = pcall(station.describe, station)
+        assert_.truthy(ok, "describe must not raise: " .. tostring(text))
+        assert_.equal("(unnamed station)", station.name)
+    end)
+
+    it("describes a saved station whose fields were tampered with", function()
+        local station = Station.deserialize{
+            url = "http://x/", countrycode = 1, codec = false, bitrate = "128",
+            tags = { "jazz", {}, true, "blues" },
+        }
+        local ok, text = pcall(station.describe, station)
+        assert_.truthy(ok, "describe must not raise: " .. tostring(text))
+        assert_.contains(text, "jazz, blues")
+    end)
+
+    it("trims tags in linear time", function()
+        local spaces = string.rep(" ", 40000)
+        local started = os.clock()
+        local station = Station.from_api(record{ tags = "a" .. spaces .. "b , c" .. spaces })
+        assert_.truthy(os.clock() - started < 0.1, "trim took too long")
+        assert_.equal("a" .. spaces .. "b", station.tags[1])
+        assert_.equal("c", station.tags[2])
+    end)
+end)

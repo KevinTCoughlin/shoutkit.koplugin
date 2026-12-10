@@ -15,11 +15,40 @@ and -- more importantly -- makes the decisions that must not be made twice:
 local Station = {}
 Station.__index = Station
 
+--- Strips leading and trailing whitespace in linear time. `gsub("%s+$", "")`
+-- restarts its scan at every space in a run, so a long run of inner spaces
+-- (one hostile line) costs quadratic time; this walks back from the end once.
+local function trim(text)
+    local first = text:find("%S")
+    if not first then return "" end
+    local last = #text
+    while last > first do
+        local byte = text:byte(last)
+        -- %s in Lua's patterns: space, and \t \n \v \f \r (9-13).
+        if byte == 32 or (byte >= 9 and byte <= 13) then
+            last = last - 1
+        else
+            break
+        end
+    end
+    return text:sub(first, last)
+end
+
+--- A record field as display text, or nil. The API is volunteer-run and a
+-- mirror can return a number, a boolean or a nested object where a string
+-- belongs; letting one through would raise in string concatenation later.
+local function text_field(value)
+    if type(value) == "string" then return value end
+    if type(value) == "number" then return tostring(value) end
+    return nil
+end
+
 local function split_tags(tags)
     local out = {}
+    tags = text_field(tags)
     if not tags or tags == "" then return out end
-    for tag in tostring(tags):gmatch("[^,]+") do
-        tag = tag:gsub("^%s+", ""):gsub("%s+$", "")
+    for tag in tags:gmatch("[^,]+") do
+        tag = trim(tag)
         if tag ~= "" then out[#out + 1] = tag end
     end
     return out
@@ -32,21 +61,22 @@ function Station.from_api(record)
     if type(record) ~= "table" then return nil end
     -- `url_resolved` is the server's already-followed version and is what the
     -- API docs tell clients to prefer; it is empty for stations never checked.
-    local url = record.url_resolved
-    if not url or url == "" then url = record.url end
+    local url = type(record.url_resolved) == "string" and record.url_resolved or nil
+    if not url or url == "" then url = type(record.url) == "string" and record.url or nil end
     if not url or url == "" then return nil end
 
+    local name = text_field(record.name)
     return setmetatable({
-        uuid = record.stationuuid,
-        name = record.name or "(unnamed station)",
+        uuid = type(record.stationuuid) == "string" and record.stationuuid or nil,
+        name = (name and name ~= "") and name or "(unnamed station)",
         url = url,
-        homepage = record.homepage,
-        favicon = record.favicon,
+        homepage = text_field(record.homepage),
+        favicon = text_field(record.favicon),
         tags = split_tags(record.tags),
-        country = record.country,
-        countrycode = record.countrycode,
-        language = record.language,
-        codec = record.codec,
+        country = text_field(record.country),
+        countrycode = text_field(record.countrycode),
+        language = text_field(record.language),
+        codec = text_field(record.codec),
         bitrate = tonumber(record.bitrate) or 0,
         votes = tonumber(record.votes) or 0,
         clickcount = tonumber(record.clickcount) or 0,
@@ -58,16 +88,28 @@ function Station.from_api(record)
 end
 
 --- The subtitle for a list row: the few facts that help someone choose.
+-- Also called on stations rebuilt from saved settings, so it checks types
+-- itself rather than trusting from_api to have been the constructor.
 function Station:describe()
     local parts = {}
-    if self.countrycode and self.countrycode ~= "" then parts[#parts + 1] = self.countrycode end
-    if self.codec and self.codec ~= "" then
-        local codec = self.codec
-        if self.bitrate > 0 then codec = codec .. " " .. self.bitrate .. "k" end
+    local countrycode = text_field(self.countrycode)
+    if countrycode and countrycode ~= "" then parts[#parts + 1] = countrycode end
+    local codec = text_field(self.codec)
+    if codec and codec ~= "" then
+        local bitrate = tonumber(self.bitrate) or 0
+        if bitrate > 0 then codec = codec .. " " .. bitrate .. "k" end
         parts[#parts + 1] = codec
     end
-    if #self.tags > 0 then
-        parts[#parts + 1] = table.concat(self.tags, ", ", 1, math.min(#self.tags, 3))
+    local tags = {}
+    if type(self.tags) == "table" then
+        for _, tag in ipairs(self.tags) do
+            tag = text_field(tag)
+            if tag and tag ~= "" then tags[#tags + 1] = tag end
+            if #tags == 3 then break end
+        end
+    end
+    if #tags > 0 then
+        parts[#parts + 1] = table.concat(tags, ", ")
     end
     return table.concat(parts, " \194\183 ")
 end

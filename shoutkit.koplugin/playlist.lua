@@ -16,6 +16,11 @@ directory, the `.m3u8` extension and the HLS content types are all checked.
 
 local Playlist = {}
 
+--- Keys are lower case: MIME types are case-insensitive, and `classify`
+-- lower-cases before looking up. `application/x-mpegurl` is sent both for plain
+-- M3U and (as Apple's `x-mpegURL`) for HLS, so it is treated as M3U and the
+-- fetched body decides: `resolve` hands back the original URL for anything
+-- carrying HLS `#EXT-X-` tags, so a misclassified manifest still plays.
 Playlist.PLAYLIST_CONTENT_TYPES = {
     ["audio/x-scpls"] = "pls",
     ["application/pls+xml"] = "pls",
@@ -23,7 +28,6 @@ Playlist.PLAYLIST_CONTENT_TYPES = {
     ["audio/mpegurl"] = "m3u",
     ["application/x-mpegurl"] = "m3u",
     ["application/vnd.apple.mpegurl"] = "hls",
-    ["application/x-mpegURL"] = "hls",
 }
 
 --- Strips the query string and fragment before looking at the extension, so
@@ -39,8 +43,7 @@ end
 function Playlist.classify(url, content_type)
     if content_type then
         local bare = tostring(content_type):gsub(";.*$", ""):gsub("%s", "")
-        local kind = Playlist.PLAYLIST_CONTENT_TYPES[bare]
-            or Playlist.PLAYLIST_CONTENT_TYPES[bare:lower()]
+        local kind = Playlist.PLAYLIST_CONTENT_TYPES[bare:lower()]
         if kind then return kind end
     end
     local ext = extension_of(url)
@@ -57,6 +60,34 @@ function Playlist.needs_resolution(url, content_type, is_hls)
     return kind == "pls" or kind == "m3u"
 end
 
+--- Strips leading and trailing whitespace in linear time. `gsub("%s+$", "")`
+-- restarts its scan at every space in a run, so a long run of inner spaces
+-- (one hostile line) costs quadratic time; this walks back from the end once.
+local function trim(text)
+    local first = text:find("%S")
+    if not first then return "" end
+    local last = #text
+    while last > first do
+        local byte = text:byte(last)
+        -- %s in Lua's patterns: space, and \t \n \v \f \r (9-13).
+        if byte == 32 or (byte >= 9 and byte <= 13) then
+            last = last - 1
+        else
+            break
+        end
+    end
+    return text:sub(first, last)
+end
+
+--- A UTF-8 byte-order mark, which Windows tools put at the start of a playlist
+-- and which would otherwise glue itself to the first entry.
+local BOM = "\239\187\191"
+
+local function strip_bom(body)
+    if body:sub(1, 3) == BOM then return body:sub(4) end
+    return body
+end
+
 local function looks_like_stream(candidate)
     if not candidate or candidate == "" then return false end
     return candidate:match("^https?://") ~= nil or candidate:match("^rtsp://") ~= nil
@@ -66,7 +97,7 @@ end
 local function parse_pls(body)
     local entries = {}
     for index, url in body:gmatch("[Ff]ile(%d+)%s*=%s*([^\r\n]+)") do
-        url = url:gsub("^%s+", ""):gsub("%s+$", "")
+        url = trim(url)
         if looks_like_stream(url) then
             entries[#entries + 1] = { index = tonumber(index), url = url }
         end
@@ -84,7 +115,7 @@ end
 local function parse_m3u(body)
     local urls = {}
     for line in body:gmatch("[^\r\n]+") do
-        line = line:gsub("^%s+", ""):gsub("%s+$", "")
+        line = trim(line)
         if line ~= "" and line:sub(1, 1) ~= "#" and looks_like_stream(line) then
             urls[#urls + 1] = line
         end
@@ -95,6 +126,7 @@ end
 --- Returns the list of stream URLs inside a playlist body.
 function Playlist.parse(body, kind)
     if type(body) ~= "string" or body == "" then return {} end
+    body = strip_bom(body)
     if kind == "pls" then return parse_pls(body) end
     if kind == "m3u" then return parse_m3u(body) end
     -- Unknown kind: sniff. A PLS always carries a [playlist] header.
@@ -123,6 +155,12 @@ function Playlist.resolve(url, transport, opts)
     if not body then return url, err end
 
     local kind = Playlist.classify(url, opts.content_type)
+    -- An HLS manifest behind an .m3u URL or an M3U content type. Its entries
+    -- are segments, and the first one plays for a few seconds and stops; the
+    -- player needs the manifest itself.
+    if kind ~= "pls" and type(body) == "string" and body:find("#EXT-X-", 1, true) then
+        return url, nil
+    end
     local entries = Playlist.parse(body, kind)
     if #entries == 0 then return url, "playlist contained no stream" end
 

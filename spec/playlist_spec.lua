@@ -32,6 +32,13 @@ describe("Playlist.classify", function()
     it("lets content-type override a misleading URL", function()
         assert_.equal("pls", Playlist.classify("http://x/stream", "audio/x-scpls; charset=utf-8"))
     end)
+
+    it("compares content types case-insensitively", function()
+        assert_.equal("hls", Playlist.classify("http://x/live", "Application/VND.Apple.MpegURL"))
+        assert_.equal(
+            Playlist.classify("http://x/live", "application/x-mpegurl"),
+            Playlist.classify("http://x/live", "application/x-mpegURL"))
+    end)
 end)
 
 describe("Playlist.needs_resolution", function()
@@ -83,6 +90,23 @@ describe("Playlist.parse", function()
         assert_.len(1, Playlist.parse("[playlist]\nFile1=http://example.org/a\n"))
     end)
 
+    it("does not lose the first entry to a UTF-8 byte-order mark", function()
+        local urls = Playlist.parse("\239\187\191http://example.org/live\n", "m3u")
+        assert_.len(1, urls)
+        assert_.equal("http://example.org/live", urls[1])
+        urls = Playlist.parse("\239\187\191[playlist]\nFile1=http://example.org/a\n")
+        assert_.len(1, urls)
+    end)
+
+    it("trims entries in linear time", function()
+        local spaces = string.rep(" ", 40000)
+        local started = os.clock()
+        Playlist.parse("http://a" .. spaces .. "b\n", "m3u")
+        Playlist.parse("File1=http://a" .. spaces .. "b\n", "pls")
+        assert_.truthy(os.clock() - started < 0.1, "trim took too long")
+        assert_.equal("http://a", Playlist.parse("http://a" .. spaces .. "\n", "m3u")[1])
+    end)
+
     it("returns an empty list for junk rather than raising", function()
         assert_.len(0, Playlist.parse("", "pls"))
         assert_.len(0, Playlist.parse(nil, "pls"))
@@ -124,6 +148,23 @@ describe("Playlist.resolve", function()
         local url, err = Playlist.resolve("http://x/missing.pls", fake_transport{})
         assert_.equal("http://x/missing.pls", url)
         assert_.truthy(err)
+    end)
+
+    it("hands back an HLS manifest served as M3U rather than its first segment", function()
+        local manifest = table.concat({
+            "#EXTM3U",
+            "#EXT-X-TARGETDURATION:6",
+            "#EXTINF:6,",
+            "http://cdn.example/seg1.aac",
+        }, "\n")
+        local transport = fake_transport{
+            ["http://x/live.m3u"] = manifest,
+            ["http://x/live"] = manifest,
+        }
+        assert_.equal("http://x/live.m3u", (Playlist.resolve("http://x/live.m3u", transport)))
+        assert_.equal("http://x/live", (Playlist.resolve("http://x/live", transport, {
+            content_type = "application/x-mpegURL",
+        })))
     end)
 
     it("never fetches an HLS manifest", function()

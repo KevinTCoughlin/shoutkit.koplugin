@@ -65,10 +65,26 @@ function Config:favourites()
     return stations
 end
 
+--- Whether a saved favourite and a station are the same entry.
+-- The directory UUID is the identity when both sides have one: the directory
+-- lists the same stream under several entries, and two of them sharing a URL
+-- are still two favourites. Only when neither has a UUID -- a station from
+-- somewhere other than the directory -- does the URL stand in for it.
+local function same_station(saved, station)
+    if type(saved) ~= "table" then return false end
+    if saved.uuid ~= nil and station.uuid ~= nil then
+        return saved.uuid == station.uuid
+    end
+    if saved.uuid == nil and station.uuid == nil then
+        return saved.url ~= nil and saved.url == station.url
+    end
+    return false
+end
+
 function Config:is_favourite(station)
-    if not station or not station.uuid then return false end
+    if not station then return false end
     for _, saved in ipairs(self:get("favourites") or {}) do
-        if saved.uuid == station.uuid then return true end
+        if same_station(saved, station) then return true end
     end
     return false
 end
@@ -78,7 +94,7 @@ function Config:toggle_favourite(station)
     if not station then return false end
     local saved = self:get("favourites") or {}
     for index, entry in ipairs(saved) do
-        if entry.uuid == station.uuid or entry.url == station.url then
+        if same_station(entry, station) then
             table.remove(saved, index)
             self:set("favourites", saved)
             return false
