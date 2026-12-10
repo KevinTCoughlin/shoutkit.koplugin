@@ -181,3 +181,54 @@ describe("RadioBrowser:tags and :countries", function()
         assert_.equal(900, countries[1].count)
     end)
 end)
+
+describe("RadioBrowser with an unexpected response shape", function()
+    it("fails tags and countries cleanly when the body is not a list", function()
+        local directory = client{ ["/json/tags"] = "42", ["/json/countries"] = '"x"' }
+        local ok, tags, err = pcall(directory.tags, directory)
+        assert_.truthy(ok, "tags must not raise: " .. tostring(tags))
+        assert_.nil_(tags)
+        assert_.truthy(err)
+        local countries
+        ok, countries, err = pcall(directory.countries, directory)
+        assert_.truthy(ok, "countries must not raise: " .. tostring(countries))
+        assert_.nil_(countries)
+        assert_.truthy(err)
+    end)
+
+    it("skips malformed tag and country rows", function()
+        local directory = client{
+            ["/json/tags"] = '[1, null, {"name":5}, {"name":"jazz","stationcount":3}]',
+            ["/json/countries"] = '["x", {"name":{}}, {"name":"Peru","iso_3166_1":7}]',
+        }
+        local tags = directory:tags()
+        assert_.len(1, tags)
+        assert_.equal("jazz", tags[1].name)
+        local countries = directory:countries()
+        assert_.len(1, countries)
+        assert_.nil_(countries[1].code)
+    end)
+
+    it("reports a vote failure rather than indexing a number", function()
+        local directory = client{ ["/json/vote/"] = "1" }
+        local ok, voted, err = pcall(directory.vote, directory, "abc")
+        assert_.truthy(ok, "vote must not raise: " .. tostring(voted))
+        assert_.falsy(voted)
+        assert_.truthy(err)
+    end)
+
+    it("ignores mirror rows whose name is not a string", function()
+        local directory = RadioBrowser.new{
+            transport = fake_transport{
+                ["all.api.radio-browser.info"] =
+                    '[{"name":5},{"name":{}},{"name":"de1.api.radio-browser.info"}]',
+                ["/json/stations/search"] = STATION_JSON,
+            },
+        }
+        local ok, mirrors = pcall(directory.mirrors, directory)
+        assert_.truthy(ok, "mirrors must not raise: " .. tostring(mirrors))
+        assert_.len(1, mirrors)
+        local found = pcall(directory.search, directory, {})
+        assert_.truthy(found)
+    end)
+end)

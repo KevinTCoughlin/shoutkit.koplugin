@@ -23,6 +23,14 @@ local command_path = os.getenv("KOAUDIO_COMMAND")
 
 local last_seq = 0
 
+--- A value as it may appear in the status file. The format is one key=value
+-- per line, so a CR or LF inside a value -- an ICY StreamTitle is whatever the
+-- station operator typed -- would start a new line and could set any key,
+-- `state` included. Every control character becomes a space.
+local function clean(value)
+    return (tostring(value or ""):gsub("%c", " "))
+end
+
 local function write_status()
     if not status_path then return end
     local metadata = mp.get_property_native("metadata") or {}
@@ -40,10 +48,10 @@ local function write_status()
 
     local lines = {
         "state=" .. state,
-        "title=" .. (metadata["icy-title"] or metadata["title"] or ""),
-        "artist=" .. (metadata["artist"] or ""),
-        "name=" .. (metadata["icy-name"] or ""),
-        "codec=" .. (mp.get_property("audio-codec-name") or ""),
+        "title=" .. clean(metadata["icy-title"] or metadata["title"]),
+        "artist=" .. clean(metadata["artist"]),
+        "name=" .. clean(metadata["icy-name"]),
+        "codec=" .. clean(mp.get_property("audio-codec-name")),
         "bitrate=" .. tostring(math.floor((mp.get_property_number("audio-bitrate") or 0) / 1000)),
         "volume=" .. tostring(math.floor(mp.get_property_number("volume") or 0)),
         "elapsed=" .. tostring(math.floor(mp.get_property_number("time-pos") or 0)),
@@ -111,7 +119,7 @@ mp.register_event("end-file", function(event)
     -- Distinguish "the stream dropped" from "we were told to quit": the former
     -- is an error the UI must surface, the latter is a normal teardown.
     local state = (event and event.reason == "quit") and "stopped" or "error"
-    local reason = (event and event.error) or ""
+    local reason = clean(event and event.error)
     local f = io.open(status_path .. ".tmp", "w")
     if f then
         f:write("state=", state, "\nerror=", reason, "\nseq=", tostring(last_seq), "\n")

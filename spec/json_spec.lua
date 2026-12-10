@@ -35,3 +35,31 @@ describe("Json.decode", function()
         assert_.truthy(select(2, Json.decode("")))
     end)
 end)
+
+describe("Json.decode on hostile input", function()
+    it("requires exactly four hex digits in a \\u escape", function()
+        -- tonumber("-001", 16) is -1, which string.char then raised on.
+        local ok, value, err = pcall(Json.decode, '"\\u-001"')
+        assert_.truthy(ok, "must not raise")
+        assert_.nil_(value)
+        assert_.truthy(err)
+        assert_.nil_((Json.decode('"\\u+041"')), "a sign is not a hex digit")
+        assert_.nil_((Json.decode('"\\u 041"')))
+        assert_.equal("A", Json.decode('"\\u0041"'))
+    end)
+
+    it("refuses absurd nesting instead of overflowing the stack", function()
+        local depth = 100000
+        local ok, value, err = pcall(Json.decode, string.rep("[", depth) .. string.rep("]", depth))
+        assert_.truthy(ok, "must not raise")
+        assert_.nil_(value)
+        assert_.contains(err, "nesting too deep")
+    end)
+
+    it("still decodes nesting up to the cap", function()
+        local depth = Json.MAX_DEPTH
+        local value = Json.decode(string.rep("[", depth) .. string.rep("]", depth))
+        assert_.equal("table", type(value))
+        assert_.nil_((Json.decode(string.rep("[", depth + 1) .. string.rep("]", depth + 1))))
+    end)
+end)

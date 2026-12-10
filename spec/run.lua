@@ -23,6 +23,7 @@ local specs = {
     "station_spec",
     "playlist_spec",
     "radiobrowser_spec",
+    "config_spec",
     "player_spec",
     "gstreamer_spec",
 }

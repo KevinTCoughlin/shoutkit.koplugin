@@ -150,3 +150,58 @@ describe("Player without a backend", function()
         assert_.truthy(err)
     end)
 end)
+
+describe("mpv control script status file", function()
+    local Util = require("koaudio.util")
+
+    --- Loads mpv_control.lua against a stub `mp`, the way mpv itself would, and
+    --- returns the registered callbacks plus the status path it writes.
+    local function load_control(metadata)
+        local path = package.path:match("([^;]*)%?%.lua")
+        local script = assert(loadfile(path .. "koaudio/backends/mpv_control.lua"))
+        local status_path = os.tmpname()
+        local callbacks = {}
+        local mp = {
+            get_property_native = function() return metadata end,
+            get_property_bool = function() return false end,
+            get_property_number = function() return 0 end,
+            get_property = function() return "mp3" end,
+            observe_property = function(_, _, fn) callbacks.observe = fn end,
+            add_periodic_timer = function() end,
+            register_event = function(name, fn) callbacks[name] = fn end,
+        }
+        local env = setmetatable({
+            mp = mp,
+            os = setmetatable({
+                getenv = function(name)
+                    if name == "KOAUDIO_STATUS" then return status_path end
+                end,
+            }, { __index = os }),
+        }, { __index = _G })
+        setfenv(script, env)
+        script()
+        return callbacks, status_path
+    end
+
+    it("cannot be steered by a newline in the ICY title", function()
+        local _, status_path = load_control{
+            ["icy-title"] = "Song\nstate=error\r\nerror=injected",
+            artist = "A\nseq=99",
+        }
+        local status = Util.parse_status(Util.read_file(status_path))
+        os.remove(status_path)
+        assert_.equal("playing", status.state)
+        assert_.nil_(status.error)
+        assert_.equal("0", status.seq)
+        assert_.equal("Song state=error  error=injected", status.title)
+    end)
+
+    it("keeps the end-file error reason on one line", function()
+        local callbacks, status_path = load_control{}
+        callbacks["end-file"]{ reason = "error", error = "boom\nstate=stopped" }
+        local status = Util.parse_status(Util.read_file(status_path))
+        os.remove(status_path)
+        assert_.equal("error", status.state)
+        assert_.equal("boom state=stopped", status.error)
+    end)
+end)

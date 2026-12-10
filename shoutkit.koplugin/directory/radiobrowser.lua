@@ -106,7 +106,7 @@ function RadioBrowser:mirrors()
         for _, server in ipairs(servers) do
             -- Each mirror appears once per address family; we want hostnames.
             local name = type(server) == "table" and server.name
-            if name and not seen[name] then
+            if type(name) == "string" and name ~= "" and not seen[name] then
                 seen[name] = true
                 names[#names + 1] = name
             end
@@ -223,9 +223,10 @@ function RadioBrowser:tags(limit)
         order = "stationcount", reverse = true, limit = limit or 100, hidebroken = true,
     })
     if not records then return nil, err end
+    if type(records) ~= "table" then return nil, "unexpected response shape" end
     local tags = {}
     for _, record in ipairs(records) do
-        if record.name and record.name ~= "" then
+        if type(record) == "table" and type(record.name) == "string" and record.name ~= "" then
             tags[#tags + 1] = { name = record.name, count = tonumber(record.stationcount) or 0 }
         end
     end
@@ -238,12 +239,13 @@ function RadioBrowser:countries()
         order = "stationcount", reverse = true, hidebroken = true,
     })
     if not records then return nil, err end
+    if type(records) ~= "table" then return nil, "unexpected response shape" end
     local countries = {}
     for _, record in ipairs(records) do
-        if record.name and record.name ~= "" then
+        if type(record) == "table" and type(record.name) == "string" and record.name ~= "" then
             countries[#countries + 1] = {
                 name = record.name,
-                code = record.iso_3166_1,
+                code = type(record.iso_3166_1) == "string" and record.iso_3166_1 or nil,
                 count = tonumber(record.stationcount) or 0,
             }
         end
@@ -257,7 +259,7 @@ end
 function RadioBrowser:click(uuid)
     if not uuid or uuid == "" then return nil end
     local response = self:request("/json/url/" .. urlencode(uuid))
-    if type(response) == "table" and response.url and response.url ~= "" then
+    if type(response) == "table" and type(response.url) == "string" and response.url ~= "" then
         return response.url
     end
     return nil
@@ -268,8 +270,10 @@ function RadioBrowser:vote(uuid)
     if not uuid or uuid == "" then return false, "no uuid" end
     local response, err = self:request("/json/vote/" .. urlencode(uuid))
     if not response then return false, err end
+    if type(response) ~= "table" then return false, "unexpected response shape" end
     if response.ok == true or response.ok == "true" then return true end
-    return false, response.message or "vote rejected"
+    local message = response.message
+    return false, type(message) == "string" and message ~= "" and message or "vote rejected"
 end
 
 return RadioBrowser
