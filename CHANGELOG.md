@@ -82,6 +82,24 @@
   having played instead of being retried as a dropped stream.
 
 ### Fixed
+- A URL that starts with "-" now reaches mpv, curl and wget as a URL. Shell
+  quoting kept it one argument, but each program read it as an option: a
+  station whose URL was `--log-file=<path>` had mpv overwrite that file. mpv,
+  the directory's curl transport and the GStreamer script's wget and curl now
+  get `--` before the URL. Stations from the directory or the settings file
+  also need an http, https or rtsp URL without control characters, so the
+  directory can no longer hand the players a `file://` URL or a newline.
+- The now-playing screen shows the song from an ICY title instead of the title
+  as sent: `text="Artist - Title" song_spot=...` (Triton) shows the song,
+  `title=` and `artist=` fields are combined, and an ad-break cue
+  (`text="Spot Block End"`, also wrapped as iHeart does) shows no song. The
+  rules follow the ShoutKit apps (`playback/icy.lua`).
+- ICY titles in Latin-1 show correctly through mpv: valid UTF-8 is kept and
+  anything else is read as Windows-1252. mpv guessed the encoding before, and
+  showed "Sólstöður" as "Sólstöđur".
+- A setting of the wrong type in a hand-edited `shoutkit.lua` reads as its
+  default. A `volume` saved as a string raised in the mpv backend's clamp, so
+  nothing would play.
 - The players' status, command and log files went to the working directory
   whenever `SHOUTKIT_RUNTIME_DIR` was unset: `Util.runtime_dir` walked a list
   of `os.getenv` results with `ipairs`, which stops at the first nil. It now

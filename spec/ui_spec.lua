@@ -225,6 +225,28 @@ describe("Now playing on a backend with live volume and metadata", function()
     end)
 end)
 
+describe("Now playing with a stream that sends cue metadata", function()
+    it("shows the song from a Triton text= title, not the cue fields", function()
+        local session = playing(MPV_LIKE, { state = "playing",
+            title = 'text="Ada - Night Drive" song_spot="M" MediaBaseId="1"' })
+        local np = screen(session)
+        local title = UI:last("ButtonDialog").title
+        assert_.contains(title, "Ada - Night Drive")
+        assert_.falsy(title:find("song_spot", 1, true), "cue fields shown: " .. title)
+        np:close()
+    end)
+
+    it("shows no song during an ad break", function()
+        local session = playing(MPV_LIKE, { state = "playing",
+            title = ' - text="Spot Block End" amgTrackId="123"' })
+        local np = screen(session)
+        local title = UI:last("ButtonDialog").title
+        assert_.falsy(title:find("Spot Block", 1, true), "ad cue shown as the song: " .. title)
+        assert_.contains(title, "Station np")
+        np:close()
+    end)
+end)
+
 describe("Browsing with a backend that plays MP3 only", function()
     local MP3 = { mp3 = true }
     local list = { station("a", "MP3"), station("b", "AAC+"), station("c", nil), station("d", "AAC") }

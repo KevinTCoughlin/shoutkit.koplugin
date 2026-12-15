@@ -32,6 +32,7 @@ an ICY source element) gets a screen that says so instead of pretending:
 
 local ButtonDialog = require("ui/widget/buttondialog")
 local Codecs = require("koaudio.codecs")
+local Icy = require("playback.icy")
 local SleepTimer = require("playback.sleeptimer")
 local UIManager = require("ui/uimanager")
 local _ = require("gettext")
@@ -78,8 +79,10 @@ function NowPlaying:_status_text()
     elseif state == "error" then
         lines[#lines + 1] = _("Error: ") .. tostring(player.status.error or "?")
     else
-        local title = player.status.title
-        if title and title ~= "" then
+        -- The song in the ICY title, not the title as sent: that can be a
+        -- Triton cue block or an ad break (playback/icy.lua).
+        local title = Icy.title(player.status.title)
+        if title then
             lines[#lines + 1] = title
         elseif state == "paused" then
             lines[#lines + 1] = _("Paused")

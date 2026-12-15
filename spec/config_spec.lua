@@ -192,3 +192,61 @@ describe("Config search history", function()
         assert_.equal("jazz", searches[1])
     end)
 end)
+
+describe("Config settings of the wrong type", function()
+    -- What LuaSettings hands back for a hand-edited or corrupt shoutkit.lua.
+    local function stored(values)
+        local config = Config.new()
+        config.store = {
+            readSetting = function(_, key) return values[key] end,
+            saveSetting = function(_, key, value) values[key] = value end,
+            flush = function() end,
+        }
+        return config
+    end
+
+    it("reads a volume that is not a finite number as the default", function()
+        for _, junk in ipairs({ "80", "loud", true, {}, 0 / 0, 1 / 0, -1 / 0 }) do
+            assert_.equal(60, stored({ volume = junk }):get("volume"), "volume = " .. tostring(junk))
+            local config = Config.new()
+            config:set("volume", junk)
+            assert_.equal(60, config:get("volume"), "in memory, volume = " .. tostring(junk))
+        end
+        assert_.equal(35, stored({ volume = 35 }):get("volume"))
+    end)
+
+    it("reads a result limit or a switch of the wrong type as the default", function()
+        local config = stored({ result_limit = "lots", show_all_codecs = "yes", auto_connect = 1 })
+        assert_.equal(60, config:get("result_limit"))
+        assert_.equal(false, config:get("show_all_codecs"))
+        assert_.equal(false, config:get("auto_connect"))
+    end)
+
+    it("still returns any value for a key without a default", function()
+        local config = stored({ favourites = "junk", last_station = 5 })
+        assert_.equal("junk", config:get("favourites"))
+        assert_.equal(5, config:get("last_station"))
+    end)
+
+    it("plays through mpv with a volume saved as a string", function()
+        -- The string reached the backend's clamp, which raised comparing it
+        -- with a number: nothing would play until the file was fixed.
+        local Mpv = require("koaudio.backends.mpv")
+        local Player = require("koaudio.player")
+        local config = stored({ volume = "80" })
+        local backend = Mpv.new{ runtime_dir = os.getenv("TMPDIR") or "/tmp" }
+        local spawned
+        local real_execute = os.execute
+        os.execute = function(command)
+            if command:find("^sh %-c ") then spawned = command return 0 end
+            return real_execute(command)
+        end
+        local ok, err = pcall(function()
+            Player.new{ backend_instance = backend, volume = config:get("volume") }
+                :play{ url = "http://s/x", kind = "stream" }
+        end)
+        os.execute = real_execute
+        assert_.truthy(ok, tostring(err))
+        assert_.contains(spawned, "--volume=60")
+    end)
+end)

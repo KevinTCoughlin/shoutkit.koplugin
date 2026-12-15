@@ -8,7 +8,7 @@ test:
     luajit spec/run.lua
 
 # Fuzz the saved-list parsing, the playback session, vote replies, codec
-# strings and the GStreamer backend's codec sniffer.
+# strings, the GStreamer backend's codec sniffer and ICY titles.
 # A short fixed slice of this already runs in `just test`.
 fuzz ITERATIONS="20000" SEED="1":
     luajit tools/fuzz.lua {{ITERATIONS}} {{SEED}}

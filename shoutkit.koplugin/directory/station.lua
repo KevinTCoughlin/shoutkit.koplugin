@@ -43,6 +43,25 @@ local function text_field(value)
     return nil
 end
 
+--- `value`, trimmed, if it is a URL a player can be given, else nil: http,
+-- https or rtsp, with no control characters. A directory record or a settings
+-- file is not trusted to hold one. The URL ends up as an argument to mpv,
+-- curl and wget, and each of them reads an argument that starts with "-" as
+-- an option: "--log-file=<path>" as a station's URL had mpv overwrite that
+-- file with its log. A
+-- newline would also start a line of its own in the backends' line-based
+-- command files.
+local function stream_url(value)
+    if type(value) ~= "string" then return nil end
+    value = trim(value)
+    local scheme = value:match("^(%a[%w+.-]*)://")
+    scheme = scheme and scheme:lower()
+    if scheme ~= "http" and scheme ~= "https" and scheme ~= "rtsp" then return nil end
+    if value:find("%c") then return nil end
+    return value
+end
+Station.stream_url = stream_url
+
 local function split_tags(tags)
     local out = {}
     tags = text_field(tags)
@@ -61,9 +80,8 @@ function Station.from_api(record)
     if type(record) ~= "table" then return nil end
     -- `url_resolved` is the server's already-followed version and is what the
     -- API docs tell clients to prefer; it is empty for stations never checked.
-    local url = type(record.url_resolved) == "string" and record.url_resolved or nil
-    if not url or url == "" then url = type(record.url) == "string" and record.url or nil end
-    if not url or url == "" then return nil end
+    local url = stream_url(record.url_resolved) or stream_url(record.url)
+    if not url then return nil end
 
     local name = text_field(record.name)
     return setmetatable({
@@ -151,8 +169,8 @@ end
 -- raise there, far from the cause.
 function Station.deserialize(saved)
     if type(saved) ~= "table" then return nil end
-    local url = saved.url
-    if type(url) ~= "string" or url == "" then return nil end
+    local url = stream_url(saved.url)
+    if not url then return nil end
 
     local tags = {}
     if type(saved.tags) == "table" then
