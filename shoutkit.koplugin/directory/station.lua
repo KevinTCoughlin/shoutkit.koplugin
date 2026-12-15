@@ -137,13 +137,49 @@ function Station:serialize()
     }
 end
 
+--- A saved count as a finite, non-negative whole number; anything else is 0.
+local function count_field(value)
+    value = tonumber(value)
+    if not value or value ~= value or value < 0 or value == math.huge then return 0 end
+    return math.floor(value)
+end
+
+--- Rebuilds a Station from a saved record, or returns nil.
+-- Settings files are hand-editable and survive across plugin versions, so a
+-- record is checked field by field and copied, never trusted or adopted: a
+-- number where the URL belongs would otherwise reach the playlist parser and
+-- raise there, far from the cause.
 function Station.deserialize(saved)
-    if type(saved) ~= "table" or not saved.url then return nil end
-    saved.tags = saved.tags or {}
-    saved.bitrate = saved.bitrate or 0
-    saved.votes = saved.votes or 0
-    saved.clickcount = saved.clickcount or 0
-    return setmetatable(saved, Station)
+    if type(saved) ~= "table" then return nil end
+    local url = saved.url
+    if type(url) ~= "string" or url == "" then return nil end
+
+    local tags = {}
+    if type(saved.tags) == "table" then
+        for _, tag in ipairs(saved.tags) do
+            tag = text_field(tag)
+            if tag and tag ~= "" then tags[#tags + 1] = tag end
+        end
+    end
+    local name = text_field(saved.name)
+
+    return setmetatable({
+        uuid = type(saved.uuid) == "string" and saved.uuid ~= "" and saved.uuid or nil,
+        name = (name and name ~= "") and name or "(unnamed station)",
+        url = url,
+        homepage = text_field(saved.homepage),
+        favicon = text_field(saved.favicon),
+        tags = tags,
+        country = text_field(saved.country),
+        countrycode = text_field(saved.countrycode),
+        language = text_field(saved.language),
+        codec = text_field(saved.codec),
+        bitrate = count_field(saved.bitrate),
+        votes = count_field(saved.votes),
+        clickcount = count_field(saved.clickcount),
+        working = saved.working == true,
+        is_hls = saved.is_hls == true,
+    }, Station)
 end
 
 return Station

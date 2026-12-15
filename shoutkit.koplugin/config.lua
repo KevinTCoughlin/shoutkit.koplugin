@@ -22,6 +22,15 @@ local DEFAULTS = {
     result_limit = 60,
 }
 
+--- How many entries each history list keeps. Both are bounded because
+-- LuaSettings rewrites the whole file on every save, and on an e-reader that
+-- file sits on slow flash.
+Config.RECENT_LIMIT = 20
+Config.SEARCH_LIMIT = 15
+--- Longer queries are cut, not refused: nobody types 200 characters on an
+-- e-ink keyboard, so anything longer came from a paste or a corrupt file.
+Config.SEARCH_MAX_LENGTH = 200
+
 local function open_store()
     local ok, LuaSettings = pcall(require, "luasettings")
     if not ok then return nil end
@@ -56,8 +65,9 @@ end
 
 --- Favourites, newest first, as Station objects.
 function Config:favourites()
-    local saved = self:get("favourites") or {}
+    local saved = self:get("favourites")
     local stations = {}
+    if type(saved) ~= "table" then return stations end
     for _, record in ipairs(saved) do
         local station = Station.deserialize(record)
         if station then stations[#stations + 1] = station end
@@ -83,7 +93,9 @@ end
 
 function Config:is_favourite(station)
     if not station then return false end
-    for _, saved in ipairs(self:get("favourites") or {}) do
+    local list = self:get("favourites")
+    if type(list) ~= "table" then return false end
+    for _, saved in ipairs(list) do
         if same_station(saved, station) then return true end
     end
     return false
@@ -92,24 +104,145 @@ end
 --- Adds or removes; returns true when the station is a favourite afterwards.
 function Config:toggle_favourite(station)
     if not station then return false end
-    local saved = self:get("favourites") or {}
-    for index, entry in ipairs(saved) do
+    local saved = self:get("favourites")
+    if type(saved) ~= "table" then saved = {} end
+    -- Every match goes, not just the first: a settings file holding the same
+    -- station twice would otherwise still show it as a favourite after
+    -- "Remove favourite".
+    local kept, removed = {}, false
+    for _, entry in ipairs(saved) do
         if same_station(entry, station) then
-            table.remove(saved, index)
-            self:set("favourites", saved)
-            return false
+            removed = true
+        else
+            kept[#kept + 1] = entry
         end
     end
+    if removed then
+        self:set("favourites", kept)
+        return false
+    end
+    saved = kept
     table.insert(saved, 1, station:serialize())
     self:set("favourites", saved)
     return true
 end
 
---- The last thing played, so the plugin can offer to resume it.
+--- The last thing played, so the plugin can offer to resume it, and the head
+-- of the recently played list.
 function Config:remember(station)
     if station and station.serialize then
         self:set("last_station", station:serialize())
+        self:add_recent(station)
     end
+end
+
+--- A saved list as a plain array, whatever the settings file holds. A list that
+-- is missing, is not a table, has holes or has grown past `limit` (an older
+-- version, a hand edit, a half-written file) reads as its usable prefix.
+local function saved_list(value, limit)
+    local list = {}
+    if type(value) ~= "table" then return list end
+    for _, entry in ipairs(value) do
+        if #list >= limit then break end
+        list[#list + 1] = entry
+    end
+    return list
+end
+
+--- Recently played stations, newest first, as Station objects. Entries that no
+-- longer deserialize are skipped, and the same station never appears twice
+-- even if the file says it does.
+function Config:recent()
+    local stations = {}
+    for _, record in ipairs(saved_list(self:get("recently_played"), Config.RECENT_LIMIT)) do
+        local station = Station.deserialize(record)
+        if station then
+            local duplicate = false
+            for _, kept in ipairs(stations) do
+                if same_station(kept, station) then duplicate = true break end
+            end
+            if not duplicate then stations[#stations + 1] = station end
+        end
+    end
+    return stations
+end
+
+--- Moves a station to the top of the recently played list. Rewrites the list
+-- from what `recent()` could read, so one bad entry is dropped on the next
+-- play rather than carried forever.
+function Config:add_recent(station)
+    if not station or not station.serialize then return end
+    local list = { station:serialize() }
+    for _, kept in ipairs(self:recent()) do
+        if #list >= Config.RECENT_LIMIT then break end
+        if not same_station(kept, station) then list[#list + 1] = kept:serialize() end
+    end
+    self:set("recently_played", list)
+end
+
+function Config:clear_recent()
+    self:set("recently_played", {})
+end
+
+--- The longest prefix of `text` within `limit` bytes that does not end
+-- partway through a UTF-8 sequence.
+local function utf8_prefix(text, limit)
+    if #text <= limit then return text end
+    local cut = limit
+    -- Back up over continuation bytes to the start of the last character...
+    local start = cut
+    while start > 0 and text:byte(start) >= 128 and text:byte(start) < 192 do
+        start = start - 1
+    end
+    if start > 0 then
+        local lead = text:byte(start)
+        local length = lead >= 240 and 4 or lead >= 224 and 3 or lead >= 192 and 2 or 1
+        -- ...and drop it if it does not fit whole.
+        if start + length - 1 > cut then cut = start - 1 end
+    end
+    return text:sub(1, cut)
+end
+
+--- A search query in the form it is stored and compared: trimmed, internal
+-- whitespace collapsed, capped. Returns nil for anything that is not text.
+local function normalize_query(query)
+    if type(query) ~= "string" then return nil end
+    query = query:gsub("%s+", " ")
+    query = query:match("^ ?(.-) ?$")
+    if query == "" then return nil end
+    if #query > Config.SEARCH_MAX_LENGTH then
+        query = utf8_prefix(query, Config.SEARCH_MAX_LENGTH)
+    end
+    return query ~= "" and query or nil
+end
+
+--- Station-name searches, newest first. Case-insensitive duplicates collapse
+-- to the newest spelling.
+function Config:searches()
+    local queries, seen = {}, {}
+    for _, entry in ipairs(saved_list(self:get("search_history"), Config.SEARCH_LIMIT)) do
+        local query = normalize_query(entry)
+        if query and not seen[query:lower()] then
+            seen[query:lower()] = true
+            queries[#queries + 1] = query
+        end
+    end
+    return queries
+end
+
+function Config:add_search(query)
+    query = normalize_query(query)
+    if not query then return end
+    local list = { query }
+    for _, kept in ipairs(self:searches()) do
+        if #list >= Config.SEARCH_LIMIT then break end
+        if kept:lower() ~= query:lower() then list[#list + 1] = kept end
+    end
+    self:set("search_history", list)
+end
+
+function Config:clear_searches()
+    self:set("search_history", {})
 end
 
 function Config:last_station()

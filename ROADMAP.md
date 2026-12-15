@@ -26,7 +26,10 @@ Ordered by what unblocks the most. Nothing here has a date.
 - [ ] Android backend (`MediaPlayer` via JNI) — the cheapest real hardware
 - [ ] Wi-Fi lifecycle: keep the stream alive across KOReader's aggressive
       Wi-Fi power-down, and measure the battery cost honestly
-- [ ] Sleep timer, because falling asleep with the radio on is the actual use case
+- [x] Sleep timer, because falling asleep with the radio on is the actual use case.
+      Set from the now-playing screen; survives a reconnect, cancels on stop,
+      and fades the last minute only on a backend with live volume (not
+      GStreamer). **Unverified on a device.**
 
 ## v0.4 — GStreamer: MTK Kobo and Kindle
 
@@ -79,11 +82,11 @@ Elipsa) have no media framework at all.
 
 ## Later
 
-- [ ] Station search history and a "recently played" list
-- [ ] Vote from the now-playing screen (the API supports it; it is one call)
+- [x] Station search history and a "recently played" list
+- [x] Vote from the now-playing screen (the API supports it; it is one call)
 - [ ] Publish to the `koreader-plugin` GitHub topic so the community AppStore
       and plugin index pick it up — only once a device backend works
-- [ ] Reconnect policy for a dropped stream, with backoff
+- [x] Reconnect policy for a dropped stream, with backoff
 
 ## Explicitly not planned
 

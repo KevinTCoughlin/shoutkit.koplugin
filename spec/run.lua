@@ -26,6 +26,8 @@ local specs = {
     "config_spec",
     "player_spec",
     "gstreamer_spec",
+    "session_spec",
+    "fuzz_spec",
 }
 
 for _, spec in ipairs(specs) do

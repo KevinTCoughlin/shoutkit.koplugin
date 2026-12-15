@@ -10,6 +10,10 @@ local function fake_transport(routes)
             for pattern, body in pairs(routes) do
                 if url:find(pattern, 1, true) then
                     if body == false then return nil, "simulated failure" end
+                    -- { status = n }: the HTTP error the transports report.
+                    if type(body) == "table" then
+                        return nil, "HTTP " .. body.status, body.status
+                    end
                     return body
                 end
             end
@@ -230,5 +234,154 @@ describe("RadioBrowser with an unexpected response shape", function()
         assert_.len(1, mirrors)
         local found = pcall(directory.search, directory, {})
         assert_.truthy(found)
+    end)
+end)
+
+describe("RadioBrowser:vote", function()
+    it("votes, and says so", function()
+        local directory, transport = client{
+            ["/json/vote/"] = '{"ok":true,"message":"voted for station successfully"}',
+        }
+        local ok, message = directory:vote("uuid-1")
+        assert_.truthy(ok)
+        assert_.equal("voted for station successfully", message)
+        assert_.contains(transport.requested[1], "/json/vote/uuid-1")
+    end)
+
+    it("recognises the directory's ten-minute refusal", function()
+        local directory = client{
+            ["/json/vote/"] = '{"ok":false,"message":"you are voting for the same station too often"}',
+        }
+        local ok, message, reason = directory:vote("uuid-1")
+        assert_.falsy(ok)
+        assert_.equal("already_voted", reason)
+        assert_.contains(message, "too often")
+    end)
+
+    it("does not take a rate limit to the next mirror", function()
+        local directory, transport = client({
+            ["first.test"] = { status = 429 },
+            ["second.test"] = '{"ok":true}',
+        }, { mirrors = { "first.test", "second.test" } })
+        local ok, _message, reason = directory:vote("uuid-1")
+        assert_.falsy(ok)
+        assert_.equal("rate_limited", reason)
+        assert_.len(1, transport.requested)
+    end)
+
+    it("still fails over on other HTTP errors", function()
+        local directory, transport = client({
+            ["first.test"] = { status = 503 },
+            ["second.test"] = '{"ok":true}',
+        }, { mirrors = { "first.test", "second.test" } })
+        assert_.truthy(directory:vote("uuid-1"))
+        assert_.len(2, transport.requested)
+    end)
+
+    it("tells a network failure from a refusal", function()
+        local directory = client{ ["mirror.test"] = false }
+        local ok, _message, reason = directory:vote("uuid-1")
+        assert_.falsy(ok)
+        assert_.equal("network", reason)
+    end)
+
+    it("passes any other refusal through", function()
+        local directory = client{ ["/json/vote/"] = '{"ok":false,"message":"station not found"}' }
+        local ok, message, reason = directory:vote("uuid-1")
+        assert_.falsy(ok)
+        assert_.equal("rejected", reason)
+        assert_.equal("station not found", message)
+        directory = client{ ["/json/vote/"] = '{"ok":false,"message":7}' }
+        ok, message, reason = directory:vote("uuid-1")
+        assert_.equal("rejected", reason)
+        assert_.equal("vote rejected", message)
+    end)
+
+    it("does not call the API without a UUID", function()
+        local directory, transport = client{ ["/json/vote/"] = '{"ok":true}' }
+        for _, uuid in ipairs({ "", 5, {} }) do
+            local ok, _message, reason = directory:vote(uuid)
+            assert_.falsy(ok)
+            assert_.equal("invalid", reason)
+        end
+        local ok = directory:vote(nil)
+        assert_.falsy(ok)
+        assert_.len(0, transport.requested)
+    end)
+end)
+
+describe("Votes", function()
+    local Votes = require("directory.votes")
+
+    local function scripted(...)
+        local replies = { ... }
+        return {
+            calls = 0,
+            vote = function(self)
+                self.calls = self.calls + 1
+                return unpack(replies[math.min(self.calls, #replies)])
+            end,
+        }
+    end
+
+    local function votes_at(clock)
+        return Votes.new{ clock = function() return clock.now end }
+    end
+
+    local STATION = { uuid = "uuid-1", name = "Jazz FM" }
+
+    it("remembers a vote for the directory's ten minutes", function()
+        local clock = { now = 0 }
+        local votes = votes_at(clock)
+        local directory = scripted({ true, "voted" })
+        local ok, message = votes:vote(directory, STATION)
+        assert_.truthy(ok)
+        assert_.equal("Voted for Jazz FM.", message)
+        assert_.truthy(votes:recently_voted("uuid-1"))
+
+        ok, message = votes:vote(directory, STATION)
+        assert_.falsy(ok)
+        assert_.contains(message, "already voted")
+        assert_.equal(1, directory.calls, "a vote the directory would refuse is not sent")
+
+        clock.now = Votes.COOLDOWN
+        assert_.falsy(votes:recently_voted("uuid-1"))
+        assert_.truthy(votes:vote(directory, STATION))
+        assert_.equal(2, directory.calls)
+    end)
+
+    it("takes the directory's word that a vote was already cast", function()
+        local votes = votes_at{ now = 0 }
+        local ok, message = votes:vote(scripted({ false, "too often", "already_voted" }), STATION)
+        assert_.falsy(ok)
+        assert_.contains(message, "already voted for Jazz FM")
+        assert_.truthy(votes:recently_voted("uuid-1"))
+    end)
+
+    it("lets a rate-limited or failed vote be tried again", function()
+        local votes = votes_at{ now = 0 }
+        local ok, message = votes:vote(scripted({ false, "HTTP 429", "rate_limited" }), STATION)
+        assert_.falsy(ok)
+        assert_.contains(message, "busy")
+        assert_.falsy(votes:recently_voted("uuid-1"))
+        ok, message = votes:vote(scripted({ false, "timeout", "network" }), STATION)
+        assert_.falsy(ok)
+        assert_.contains(message, "Could not reach")
+        assert_.falsy(votes:recently_voted("uuid-1"))
+    end)
+
+    it("explains a refusal in the directory's own words", function()
+        local votes = votes_at{ now = 0 }
+        local _ok, message = votes:vote(scripted({ false, "station not found", "rejected" }), STATION)
+        assert_.contains(message, "station not found")
+    end)
+
+    it("does not try to vote for a station that is not from the directory", function()
+        local votes = votes_at{ now = 0 }
+        local directory = scripted({ true })
+        local ok = votes:vote(directory, { name = "Local", url = "http://x/" })
+        assert_.falsy(ok)
+        assert_.falsy(votes:vote(directory, nil))
+        assert_.equal(0, directory.calls)
     end)
 end)

@@ -30,7 +30,7 @@ local function step(name, body, needs_network)
 end
 
 UIManager:scheduleIn(1, function()
-    local Config, Player, NullBackend, Browse, NowPlaying, Station
+    local Config, Player, NullBackend, Browse, NowPlaying, Station, Session, Votes
 
     step("require plugin modules", function()
         Config = require("config")
@@ -39,6 +39,8 @@ UIManager:scheduleIn(1, function()
         Browse = require("ui/browse")
         NowPlaying = require("ui/nowplaying")
         Station = require("directory.station")
+        Session = require("playback.session")
+        Votes = require("directory.votes")
     end)
 
     step("require main.lua the way PluginLoader does", function()
@@ -81,11 +83,51 @@ UIManager:scheduleIn(1, function()
         assert(player:tick() == "playing")
     end)
 
+    step("recently played and search history round-trip through LuaSettings", function()
+        config:remember(station)
+        assert(#config:recent() == 1 and config:recent()[1].name == "Smoke FM")
+        config:add_search("  smooth jazz ")
+        assert(config:searches()[1] == "smooth jazz")
+        config:clear_recent()
+        config:clear_searches()
+        assert(#config:recent() == 0 and #config:searches() == 0)
+    end)
+
+    local session, vote_requests = nil, 0
     local now_playing
     step("NowPlaying:show builds a ButtonDialog", function()
-        now_playing = NowPlaying.new{ player = player, config = config, station = station }
+        session = Session.new{ player = player }
+        now_playing = NowPlaying.new{
+            session = session, config = config, station = station,
+            votes = Votes.new{},
+            on_vote = function(_s, done) vote_requests = vote_requests + 1; done() end,
+        }
         now_playing:show()
         assert(now_playing.dialog, "no dialog was created")
+    end)
+
+    step("sleep timer chooser opens, sets, shows and turns off", function()
+        now_playing:_choose_sleep()
+        assert(now_playing.chooser, "no sleep chooser")
+        -- The first choice is 15 minutes.
+        now_playing.chooser.buttons[1][1].callback()
+        assert(now_playing.chooser == nil, "chooser stayed open")
+        assert(session:sleep_minutes() == 15)
+        assert(now_playing.last_text:find("Sleep in 15 min"), "remaining time not shown")
+        session:cancel_sleep()
+        assert(session:sleep_minutes() == nil)
+    end)
+
+    step("Vote button calls back and repaints", function()
+        local vote_button
+        for _, row in ipairs(now_playing:_buttons()) do
+            for _, button in ipairs(row) do
+                if button.text == "Vote" then vote_button = button end
+            end
+        end
+        assert(vote_button and vote_button.enabled, "no enabled Vote button")
+        vote_button.callback()
+        assert(vote_requests == 1)
     end)
 
     step("NowPlaying:refresh repaints without erroring", function()
@@ -128,6 +170,27 @@ UIManager:scheduleIn(1, function()
         browse:favourites()
     end)
 
+    step("Browse:recently_played lists stations and a clear row", function()
+        local browse = Browse.new{ directory = {}, config = config, on_play = function() end }
+        browse:recently_played()
+        assert(browse.menu == nil, "empty list should be a message")
+        config:remember(station)
+        browse:recently_played()
+        assert(browse.menu and #browse.menu.item_table == 2, "expected station + clear row")
+        browse.menu.onMenuSelect(browse.menu, browse.menu.item_table[2])
+        assert(#config:recent() == 0, "clear row did not clear")
+    end)
+
+    step("Browse:search_by_name offers past searches", function()
+        local browse = Browse.new{ directory = {}, config = config, on_play = function() end }
+        config:add_search("jazz")
+        browse:search_by_name()
+        assert(browse.menu and #browse.menu.item_table == 3, "expected new + query + clear")
+        assert(browse.menu.item_table[2].text == "jazz")
+        browse.menu.onMenuSelect(browse.menu, browse.menu.item_table[3])
+        assert(#config:searches() == 0, "clear row did not clear")
+    end)
+
     step("plugin instantiates and registers a menu", function()
         local ShoutKit = require("main")
         local registered
@@ -141,12 +204,38 @@ UIManager:scheduleIn(1, function()
         local entry = menu_items.shoutkit
         assert(entry, "no shoutkit menu entry")
         assert(entry.sorting_hint == "tools")
-        assert(#entry.sub_item_table >= 7, "expected the full submenu")
+        assert(#entry.sub_item_table >= 8, "expected the full submenu")
         for _, sub in ipairs(entry.sub_item_table) do
             assert(sub.text or sub.text_func, "submenu entry with no label")
             if sub.text_func then assert(type(sub.text_func()) == "string") end
             if sub.enabled_func then sub.enabled_func() end
         end
+    end)
+
+    step("plugin session wiring: now playing, background tick, events, stop", function()
+        local ShoutKit = require("main")
+        local plugin = ShoutKit:new{ ui = { menu = { registerToMainMenu = function() end } } }
+        plugin.player = Player.new{
+            backend_instance = NullBackend.new{ scripted = { { state = "playing" } } },
+        }
+        plugin.session = Session.new{
+            player = plugin.player,
+            on_event = function(name, detail) plugin:_on_session_event(name, detail) end,
+        }
+        assert(plugin.session:play(station:to_item()))
+        plugin:_ensure_background()
+        assert(plugin._background, "no background tick scheduled")
+        plugin:_open_now_playing(station)
+        assert(plugin.now_playing and plugin.now_playing.dialog, "now playing not open")
+        assert(plugin:_is_playing())
+        for _, event in ipairs({ "gave_up", "failed", "slept" }) do
+            plugin:_on_session_event(event, { attempts = 6, error = "smoke" })
+            assert(plugin.now_playing == nil, event .. " left now playing open")
+            plugin:_open_now_playing(station)
+        end
+        plugin:stop()
+        assert(plugin.now_playing == nil and plugin._background == nil)
+        assert(not plugin:_is_playing())
     end)
 
     -- The paths that only exist on device: KOReader's own luasocket/luasec
