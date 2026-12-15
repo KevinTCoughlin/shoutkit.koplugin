@@ -54,13 +54,29 @@ function Config.new()
     return self
 end
 
-function Config:get(key)
-    if self.store then
-        local value = self.store:readSetting(key)
-        if value ~= nil then return value end
-    elseif self.memory[key] ~= nil then
-        return self.memory[key]
+--- True when a stored value can stand in for `default`: the same type, and
+-- for a number a finite one. A key without a default takes anything.
+local function fits(value, default)
+    if default == nil then return true end
+    if type(value) ~= type(default) then return false end
+    if type(value) == "number" then
+        return value == value and value ~= math.huge and value ~= -math.huge
     end
+    return true
+end
+
+--- The stored value, or the default when there is none. The settings file is
+-- hand-editable, so a value of the wrong type for a key with a default reads
+-- as the default: `volume = "80"` reached the backend as a string, and its
+-- clamp raised comparing it with a number, so nothing would play.
+function Config:get(key)
+    local value
+    if self.store then
+        value = self.store:readSetting(key)
+    else
+        value = self.memory[key]
+    end
+    if value ~= nil and fits(value, DEFAULTS[key]) then return value end
     return DEFAULTS[key]
 end
 

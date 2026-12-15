@@ -139,6 +139,11 @@ function MpvBackend:play(item, opts)
         -- cannot turn a podcast into chipmunks.
         "--speed=" .. string.format("%.3f", Util.clamp(tonumber(opts.speed) or 1, 0.25, 4)),
         "--audio-pitch-correction=yes",
+        -- ICY never named an encoding, and plenty of stations still send
+        -- Latin-1. Without a codepage mpv guessed, and showed "Sólstöður" as
+        -- "Sólstöđur". With one, valid UTF-8 is kept as it is and anything
+        -- else is read as Windows-1252, a superset of Latin-1.
+        "--metadata-codepage=cp1252",
     }
     if include then args[#args + 1] = "--include=" .. Util.shell_escape(include) end
     if item.kind == "stream" then
@@ -149,8 +154,11 @@ function MpvBackend:play(item, opts)
         args[#args + 1] = "--demuxer-readahead-secs=10"
     end
 
+    -- `--` ends the options: mpv reads any argument that starts with "-" as
+    -- one, wherever it is, so a URL of "--log-file=<path>" overwrote that
+    -- file with mpv's log.
     local cmd = string.format(
-        "KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s mpv %s %s >%s 2>&1 & echo $! >%s",
+        "KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s mpv %s -- %s >%s 2>&1 & echo $! >%s",
         Util.shell_escape(self.status_path),
         Util.shell_escape(self.command_path),
         table.concat(args, " "),

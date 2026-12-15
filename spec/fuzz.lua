@@ -16,6 +16,8 @@ itself, or that run as a state machine over time.
   sniff       byte streams -- real MPEG and ADTS frames, junk, truncations,
               magic numbers -- through the GStreamer backend's awk sniffer,
               many cases per awk process
+  icy         ICY titles built from fields, quotes, separators, cue markers
+              and junk bytes, through the now-playing title parser
 
 Every case is a pure function of (target, seed, index), so a failure prints
 the exact command that replays it. A short fixed slice runs in `just test`
@@ -28,6 +30,7 @@ local Backoff = require("playback.backoff")
 local Codecs = require("koaudio.codecs")
 local Config = require("config")
 local Frames = require("audio_frames")
+local Icy = require("playback.icy")
 local Playable = require("directory.playable")
 local Player = require("koaudio.player")
 local RadioBrowser = require("directory.radiobrowser")
@@ -108,7 +111,10 @@ local function random_record(r)
     if r.chance(0.15) then return random_value(r) end
     local record = {
         uuid = r.chance(0.8) and r.pick({ "uuid-1", "uuid-2", "uuid-3", "" }) or random_scalar(r),
-        url = r.chance(0.8) and r.pick({ "http://a/", "http://b/", "http://a/" }) or random_scalar(r),
+        url = r.chance(0.8) and r.pick({ "http://a/", "http://b/", "http://a/" })
+            or r.chance(0.3) and r.pick({ "--script=/x.lua", "-o/x", " http://a/ ", "http://a/\n1 stop",
+                "file:///etc/passwd", "HTTPS://a/", "rtsp://a/" })
+            or random_scalar(r),
         name = r.chance(0.7) and random_string(r) or random_value(r, 2),
         tags = r.chance(0.6) and { random_string(r), random_scalar(r) } or random_value(r, 2),
         bitrate = random_scalar(r),
@@ -146,6 +152,9 @@ local function is_text(value) return type(value) == "string" end
 local function check_station(station, where)
     check(getmetatable(station) == Station, where .. ": not a Station")
     check(is_text(station.url) and station.url ~= "", where .. ": bad url")
+    -- A URL reaches mpv, curl and wget as an argument and the command files as
+    -- a line: never an option, never a second line.
+    check(Station.stream_url(station.url) == station.url, where .. ": not a stream URL: " .. station.url)
     check(is_text(station.name) and station.name ~= "", where .. ": bad name")
     check(station.uuid == nil or (is_text(station.uuid) and station.uuid ~= ""), where .. ": bad uuid")
     for _, field in ipairs({ "bitrate", "votes", "clickcount" }) do
@@ -194,6 +203,18 @@ function targets.persisted(r)
         return g.chance(0.7) and random_string(g) or random_scalar(g)
     end))
     config:set("last_station", r.chance(0.7) and random_record(r) or random_value(r))
+
+    -- Settings with a default read back as the default's type, whatever the
+    -- file holds: a string volume used to raise in the backend's clamp.
+    for key, default in pairs({ volume = 60, result_limit = 60, show_all_codecs = false,
+        auto_connect = false, mtk_bluetooth_warning = true }) do
+        if r.chance(0.5) then config:set(key, random_value(r)) end
+        local value = config:get(key)
+        check(type(value) == type(default), key .. " read as a " .. type(value))
+        if type(value) == "number" then
+            check(value == value and value ~= 1 / 0 and value ~= -1 / 0, key .. " not finite")
+        end
+    end
 
     local recent = config:recent()
     check(#recent <= Config.RECENT_LIMIT, "recent over the limit")
@@ -635,6 +656,81 @@ function targets.sniff(r)
     if failed then error(err) end
 end
 
+--- ICY titles: what mpv puts in `title=`, built from the pieces stations use.
+local ICY_WORDS = { "Ada", "Night Drive", "Earth, Wind & Fire", "Don't Stop", "Guns N' Roses",
+    "E=MC2", "Sólstöður", "Café", "AC/DC", "a;b", "x,y", "-", " - ", "" }
+local ICY_KEYS = { "StreamTitle", "text", "title", "artist", "song_spot", "MediaBaseId",
+    "amgTrackId", "length", "StreamUrl", "TPID", "x" }
+
+local function icy_soup(r)
+    local parts = {}
+    for i = 1, r.int(0, 12) do
+        local roll = r.int(1, 9)
+        if roll == 1 then parts[i] = r.pick(ICY_KEYS) .. "="
+        elseif roll == 2 then parts[i] = r.pick({ '"', "'", '="', "='" })
+        elseif roll == 3 then parts[i] = r.pick({ ";", ",", " ", " - ", "\t", "\0" })
+        elseif roll == 4 then parts[i] = r.pick({ "Spot Block End", "Spot Block Start", "spot block end" })
+        elseif roll == 5 then parts[i] = random_string(r)
+        else parts[i] = r.pick(ICY_WORDS) end
+    end
+    return table.concat(parts)
+end
+
+--- A name with nothing in it that means structure to the parser.
+local function icy_name(r)
+    local name = r.pick({ "Ada", "Night Drive", "Earth, Wind & Fire", "Don't Stop", "AC/DC",
+        "Sólstöður", "Café del Mar", "Boards of Canada", "Vašo", "X" })
+    if r.chance(0.3) then name = name .. " " .. r.pick({ "Remix", "(Live)", "2", "Ω" }) end
+    return name
+end
+
+local function check_shown(shown, raw)
+    if shown == nil then return end
+    check(type(shown) == "string" and shown ~= "", "shown a blank title")
+    check(not shown:find("^%s") and not shown:find("%s$"), "untrimmed: " .. shown)
+    check(not shown:find('="', 1, true) and not shown:find("='", 1, true), "wire format shown: " .. shown)
+    check(not shown:find("%z"), "NUL shown")
+    check(#shown <= #raw, "title longer than its input")
+end
+
+function targets.icy(r)
+    local roll = r.int(1, 6)
+    if roll <= 2 then
+        -- Anything at all: no raise, nothing unfit shown, and quick.
+        local raw = icy_soup(r)
+        if r.chance(0.05) then raw = string.rep(raw ~= "" and raw or ";", r.int(50, 400)):sub(1, 4080) end
+        local started = os.clock()
+        local ok, shown = pcall(Icy.title, raw)
+        check(ok, "raised: " .. tostring(shown))
+        check(os.clock() - started < 0.5, "slow on a " .. #raw .. "-byte title")
+        check_shown(shown, raw)
+        check(Icy.title(raw) == shown, "not deterministic")
+        return
+    end
+    local artist, title = icy_name(r), icy_name(r)
+    local expected = artist .. " - " .. title
+    local raw
+    if roll == 3 then
+        raw = expected
+    elseif roll == 4 then
+        -- Triton: the song in text=, then cue fields.
+        raw = 'text="' .. expected .. '" song_spot="M" MediaBaseId="' .. r.int(1, 1e6) .. '"'
+        if r.chance(0.5) then raw = " - " .. raw end -- iHeart's empty artist
+    elseif roll == 5 then
+        raw = 'title="' .. title .. '",artist="' .. artist .. '"'
+    else
+        -- An ad cue in any of the wrappings: never a song.
+        local cue = r.pick({ "Spot Block End", "Spot Block Start" })
+        raw = r.pick({ 'text="' .. cue .. '" amgTrackId="' .. r.int(1, 1e6) .. '"',
+            ' - text="' .. cue .. '" amgTrackId="1"', cue })
+        check(Icy.title(raw) == nil, "ad cue shown as a song: " .. raw)
+        return
+    end
+    if r.chance(0.3) then raw = raw .. string.rep("\0", r.int(1, 15)) end
+    local shown = Icy.title(raw)
+    check(shown == expected, string.format("%q shown as %s", raw, tostring(shown)))
+end
+
 --- Targets that are cheaper run many cases at a time; `run` hands them every
 -- case of a slice at once. Each still replays alone through `targets`.
 local batch_targets = {
@@ -645,7 +741,7 @@ local batch_targets = {
     end,
 }
 
-Fuzz.TARGETS = { "persisted", "session", "vote", "codec", "sniff" }
+Fuzz.TARGETS = { "persisted", "session", "vote", "codec", "sniff", "icy" }
 
 --- How many cases `just test` runs per target; the default is 1500. The
 -- sniffer's cases each cost awk a few kilobytes of input, so it gets fewer.

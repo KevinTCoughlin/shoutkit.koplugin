@@ -240,8 +240,10 @@ start_pipeline() {
         fi
     else
         case "$FETCH" in
-            wget) fetcher="wget -q -O - $url" ;;
-            curl) fetcher="curl -s -L $url" ;;
+            # `--` ends the options, so a URL that starts with "-" is not
+            # read as one.
+            wget) fetcher="wget -q -O - -- $url" ;;
+            curl) fetcher="curl -s -L -- $url" ;;
             *)
                 ERROR="no HTTP client to feed the pipeline"
                 set_state error

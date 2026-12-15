@@ -33,6 +33,8 @@ local specs = {
     "playable_spec",
     "sniff_spec",
     "ui_spec",
+    "argv_spec",
+    "icy_spec",
     "fuzz_spec",
 }
 

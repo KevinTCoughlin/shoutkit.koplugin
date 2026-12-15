@@ -45,6 +45,8 @@ function CurlTransport:get(url, opts)
         parts[#parts + 1] = "-H"
         parts[#parts + 1] = shell_escape(name .. ": " .. value)
     end
+    -- `--` ends the options, so a URL that starts with "-" is not read as one.
+    parts[#parts + 1] = "--"
     parts[#parts + 1] = shell_escape(url)
 
     local pipe = io.popen(table.concat(parts, " ") .. " 2>/dev/null")
