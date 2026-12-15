@@ -6,7 +6,7 @@ Runs the seeded fuzz harness in spec/fuzz.lua for as long as you like.
     luajit tools/fuzz.lua seeds <from> <to> [iterations] # many seeds
     luajit tools/fuzz.lua replay <target> <seed> <index> # one case, with a traceback
 
-Targets: persisted, session, vote. Exits non-zero on the first failure of any
+Targets: persisted, session, vote, codec, sniff. Exits non-zero on the first failure of any
 target and prints the replay command for it.
 ]]
 

@@ -10,8 +10,14 @@ and without Trapper that is a frozen device.
 NetworkMgr:runWhenOnline wraps the entry points because an e-reader's Wi-Fi is
 usually *off*, and the honest place to ask about turning it on is when the user
 asks to browse -- not at plugin load.
+
+Stations the backend cannot decode (AAC on an MTK Kobo) are hidden from
+directory lists and marked in favourites and recently played; the rules are in
+directory/playable.lua. Choosing a marked one asks first, because the codec it
+is marked with came from the directory and may be wrong.
 ]]
 
+local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local Menu = require("ui/widget/menu")
@@ -20,6 +26,8 @@ local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
 local Screen = require("device").screen
 local _ = require("gettext")
+local Codecs = require("koaudio.codecs")
+local Playable = require("directory.playable")
 
 local Browse = {}
 Browse.__index = Browse
@@ -29,6 +37,8 @@ function Browse.new(opts)
         directory = opts.directory,
         config = opts.config,
         on_play = opts.on_play,
+        -- The backend's codec set (Player:codecs()), or nil for no filtering.
+        accepts = opts.accepts,
     }, Browse)
 end
 
@@ -78,19 +88,77 @@ function Browse:_show_menu(title, items, on_select)
     UIManager:show(self.menu)
 end
 
---- Turns Stations into menu rows. The subtitle is what makes an unfamiliar
--- station choosable at all, so it is never omitted.
-function Browse:_station_items(stations)
+--- What the backend plays, for messages: "MP3".
+function Browse:_accepted_label()
+    return Codecs.describe(self.accepts) or "?"
+end
+
+--- Turns Stations into menu rows, and says how many were hidden. The subtitle
+-- is what makes an unfamiliar station choosable at all, so it is never
+-- omitted. `keep` is for the user's own lists, which mark rather than hide.
+function Browse:_station_items(stations, keep)
+    local rows, hidden = Playable.sort(stations, {
+        accepts = self.accepts,
+        keep = keep,
+        show_all = self.config:get("show_all_codecs") == true,
+        codec_of = self.config:codec_reader(),
+    })
     local items = {}
-    for _, station in ipairs(stations) do
-        items[#items + 1] = {
+    for _, row in ipairs(rows) do
+        local station = row.station
+        local bitrate = tonumber(station.bitrate) or 0
+        local item = {
             text = station.name,
-            mandatory = station.bitrate > 0 and (station.bitrate .. "k") or nil,
+            mandatory = bitrate > 0 and (bitrate .. "k") or nil,
             help_text = station:describe(),
             station = station,
         }
+        if row.verdict == "unplayable" then
+            -- Greyed, with the codec where the bitrate would be: the reason
+            -- is visible without opening anything.
+            item.dim = true
+            item.mandatory = Codecs.LABELS[row.codec] or row.codec
+            item.unplayable = row.codec
+        end
+        items[#items + 1] = item
     end
-    return items
+    return items, hidden
+end
+
+--- Plays a row, asking first when it is marked unplayable.
+function Browse:_choose(item)
+    if not item.unplayable then
+        self:_close_menu()
+        self.on_play(item.station)
+        return
+    end
+    UIManager:show(ConfirmBox:new{
+        text = string.format(
+            _("%s is listed as %s. This device plays only %s, so it will probably not play.\n\nThe directory's codec information is sometimes wrong. Try anyway?"),
+            item.station.name, Codecs.LABELS[item.unplayable] or item.unplayable,
+            self:_accepted_label()),
+        ok_text = _("Try anyway"),
+        ok_callback = function()
+            self:_close_menu()
+            self.on_play(item.station)
+        end,
+    })
+end
+
+--- The row at the foot of a directory list that accounts for what is missing.
+function Browse:_hidden_row(hidden)
+    return {
+        text = string.format(_("%d more not shown: this device plays only %s"),
+            hidden, self:_accepted_label()),
+        dim = true,
+        action = "hidden",
+    }
+end
+
+local function explain_hidden(label)
+    show_error(string.format(
+        _("Stations in codecs this device cannot play (it plays only %s) are left out of directory lists.\n\nTo list them anyway: Radio → Settings → Show stations this device can't play."),
+        label))
 end
 
 function Browse:_show_stations(title, stations)
@@ -98,9 +166,27 @@ function Browse:_show_stations(title, stations)
         show_error(_("No stations matched."))
         return
     end
-    self:_show_menu(title, self:_station_items(stations), function(item)
-        self:_close_menu()
-        self.on_play(item.station)
+    local items, hidden = self:_station_items(stations)
+    if #items == 0 then
+        show_error(string.format(
+            _("All %d stations here use codecs this device cannot play (it plays only %s).\n\nTo list them anyway: Radio → Settings → Show stations this device can't play."),
+            hidden, self:_accepted_label()))
+        return
+    end
+    if hidden > 0 then items[#items + 1] = self:_hidden_row(hidden) end
+    self:_show_menu(title, items, function(item)
+        if item.action == "hidden" then
+            explain_hidden(self:_accepted_label())
+            return
+        end
+        self:_choose(item)
+    end)
+end
+
+--- A list the user built: everything stays, unplayable rows are marked.
+function Browse:_show_saved(title, stations)
+    self:_show_menu(title, (self:_station_items(stations, true)), function(item)
+        self:_choose(item)
     end)
 end
 
@@ -228,7 +314,7 @@ function Browse:favourites()
         show_error(_("No favourites yet. Add one from the now-playing screen."))
         return
     end
-    self:_show_stations(_("Favourites"), stations)
+    self:_show_saved(_("Favourites"), stations)
 end
 
 --- Recently played, newest first, with a way to clear it. Like favourites,
@@ -239,15 +325,15 @@ function Browse:recently_played()
         show_error(_("Nothing played yet."))
         return
     end
-    local items = self:_station_items(stations)
+    local items = self:_station_items(stations, true)
     items[#items + 1] = { text = _("Clear recently played"), action = "clear" }
     self:_show_menu(_("Recently played"), items, function(item)
-        self:_close_menu()
         if item.action == "clear" then
+            self:_close_menu()
             self.config:clear_recent()
             show_error(_("Recently played cleared."))
         else
-            self.on_play(item.station)
+            self:_choose(item)
         end
     end)
 end

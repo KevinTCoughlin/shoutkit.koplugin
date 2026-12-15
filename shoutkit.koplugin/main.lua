@@ -22,6 +22,7 @@ task ticks it every few seconds: a status-file read, never a repaint.
 ]]
 
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
 local NetworkMgr = require("ui/network/manager")
 local Trapper = require("ui/trapper")
@@ -32,10 +33,12 @@ local _ = require("gettext")
 -- Submodules, not the `koaudio` aggregate: KOReader's PluginLoader puts only
 -- "<plugin>/?.lua" on package.path (pluginloader.lua), never "?/init.lua", so
 -- `require("koaudio")` cannot resolve the directory from inside a plugin.
+local Codecs = require("koaudio.codecs")
 local Detect = require("koaudio.detect")
 local Player = require("koaudio.player")
 local Browse = require("ui/browse")
 local Config = require("config")
+local MtkWarning = require("ui/mtkwarning")
 local NowPlaying = require("ui/nowplaying")
 local Playlist = require("playlist")
 local RadioBrowser = require("directory.radiobrowser")
@@ -84,6 +87,8 @@ function ShoutKit:_on_session_event(name, detail)
         text = string.format(_("Lost the stream and gave up after %d reconnect attempts."),
             detail.attempts or 0)
         if detail.error then text = text .. "\n\n" .. tostring(detail.error) end
+    elseif name == "failed" and detail.error_kind == "unsupported_codec" then
+        text = self:_on_codec_failure(detail.codec)
     elseif name == "failed" then
         text = _("Playback stopped: ") .. tostring(detail.error or "?")
     elseif name == "slept" then
@@ -93,6 +98,28 @@ function ShoutKit:_on_session_event(name, detail)
     end
     if self.now_playing then self.now_playing:close() end
     UIManager:show(InfoMessage:new{ text = text, timeout = name == "slept" and 5 or nil })
+end
+
+--- A stream that turned out to be in a codec the backend cannot decode. The
+-- directory's listing was wrong (or the user chose "Try anyway"); remember
+-- what was actually heard, so the lists judge this station by it from now on.
+function ShoutKit:_on_codec_failure(codec)
+    local station = self.current_station
+    local heard = Codecs.LABELS[Codecs.normalize(codec) or ""]
+        or (codec == "hls" and "HLS") or tostring(codec or "?"):upper()
+    local plays = Codecs.describe(self.player and self.player:codecs()) or "?"
+    if station then self.config:note_codec(station, codec) end
+
+    local name = station and station.name or _("This station")
+    local text = string.format(_("%s sends %s audio, and this device plays only %s."),
+        name, heard, plays)
+    local listed = station and Codecs.label(station.codec)
+    if listed and listed ~= heard then
+        text = text .. "\n\n" .. string.format(
+            _("The station directory lists it as %s, which is wrong; it will be marked as %s from now on."),
+            listed, heard)
+    end
+    return text
 end
 
 --- Keeps one background tick scheduled while the session is active.
@@ -152,6 +179,8 @@ function ShoutKit:_browse()
         directory = self.directory,
         config = self.config,
         on_play = function(station) self:play(station) end,
+        -- What the backend decodes, so lists can leave out what it cannot.
+        accepts = self:_get_player():codecs(),
     }
 end
 
@@ -165,6 +194,22 @@ function ShoutKit:play(station)
         return
     end
 
+    -- Once per install, on MTK Kobo: what can happen on the way back to Nickel.
+    if MtkWarning.should_show(self.config, player.backend_module) then
+        UIManager:show(ConfirmBox:new{
+            text = MtkWarning.text(_),
+            ok_text = _("Play"),
+            ok_callback = function()
+                MtkWarning.acknowledge(self.config)
+                self:_play(station)
+            end,
+        })
+        return
+    end
+    self:_play(station)
+end
+
+function ShoutKit:_play(station)
     NetworkMgr:runWhenOnline(function()
         Trapper:wrap(function()
             Trapper:info(_("Connecting to ") .. station.name .. "…")
@@ -183,6 +228,7 @@ function ShoutKit:play(station)
 
             Trapper:clear()
 
+            self.current_station = station
             local ok, play_err = self.session:play(item)
             if not ok then
                 UIManager:show(InfoMessage:new{
@@ -248,6 +294,27 @@ function ShoutKit:addToMainMenu(menu_items)
                 text = _("Stop playback"),
                 enabled_func = function() return self:_is_playing() end,
                 callback = function() self:stop() end,
+            },
+            {
+                text = _("Settings"),
+                sub_item_table = {
+                    {
+                        text = _("Show stations this device can't play"),
+                        help_text = _("Directory lists leave out stations in codecs the audio backend cannot decode, such as AAC on a Kobo. With this on they are listed anyway, greyed out."),
+                        checked_func = function() return self.config:get("show_all_codecs") == true end,
+                        callback = function()
+                            self.config:set("show_all_codecs", self.config:get("show_all_codecs") ~= true)
+                        end,
+                    },
+                    {
+                        text = _("Warn about the MediaTek Bluetooth bug"),
+                        help_text = _("Shown once, before the first station plays on a MediaTek Kobo (Clara Colour, Clara BW, Libra Colour). Tick to see it again next time."),
+                        checked_func = function() return self.config:get(MtkWarning.SETTING) ~= false end,
+                        callback = function()
+                            self.config:set(MtkWarning.SETTING, self.config:get(MtkWarning.SETTING) == false)
+                        end,
+                    },
+                },
             },
             {
                 text_func = function()

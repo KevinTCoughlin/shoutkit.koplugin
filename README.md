@@ -11,7 +11,7 @@ and no speaker.
 
 > **Status: early, but it runs.** The directory client, the playback core and
 > the KOReader UI all work and are tested — the UI against a real KOReader build
-> (`just emulator-smoke`, 24 checks including live HTTPS through KOReader's own
+> (`just emulator-smoke`, 27 checks including live HTTPS through KOReader's own
 > luasec). The gap is **audio backends**: only mpv is implemented, so on an
 > actual e-reader the menu loads and browsing works, but playing a station
 > reports that there is no usable backend. See [ROADMAP.md](ROADMAP.md).
@@ -57,6 +57,21 @@ Inside KOReader (**Tools → Radio**) there is also:
 - **Vote** for the station from the now-playing screen. The directory counts
   one vote per station every ten minutes; the button says *Voted* for that
   long, and a refusal or rate limit is explained rather than shown as an error.
+- **Only stations the device can play.** Each audio backend says which codecs
+  it decodes; GStreamer, the Kobo and Kindle route, decodes MP3 only. Search,
+  genre, country and popular lists leave out the rest and say how many they
+  left out; favourites and recently played keep them, greyed, and ask before
+  trying one. *Radio → Settings → Show stations this device can't play* lists
+  everything. The directory's codec field is sometimes wrong, so the GStreamer
+  backend also checks the first bytes of the stream: a "MP3" station that sends
+  AAC gets a message saying so, not silence, and is marked AAC from then on.
+- **An honest now-playing screen on GStreamer**, which cannot change volume
+  while playing or read track titles: no volume buttons (a line says to use the
+  speaker), the station name and *No track info*, and no polling every second
+  for titles that will never come.
+- **A one-time warning on MediaTek Kobos** (Clara Colour, Clara BW, Libra
+  Colour) about the Bluetooth driver bug that can restart the Kobo when you go
+  back to Nickel. It can be shown again from *Radio → Settings*.
 
 ## Design
 
@@ -64,7 +79,9 @@ Inside KOReader (**Tools → Radio**) there is also:
 main.lua                 menu wiring, the play sequence, background ticks
   ui/browse.lua          lists, Trapper-wrapped network calls, NetworkMgr gating
   ui/nowplaying.lua      transport controls; repaints only on change
-  config.lua             LuaSettings; favourites, recently played, searches
+  ui/mtkwarning.lua      the one-time MediaTek Bluetooth warning
+  config.lua             LuaSettings; favourites, recently played, searches,
+                         codecs heard from streams
 
   playback/
     session.lua          Player + reconnect + sleep timer, on an injected clock
@@ -76,13 +93,17 @@ main.lua                 menu wiring, the play sequence, background ticks
     station.lua          normalized model; decides which URL is playable
     transport.lua        HTTP behind a seam: luasocket on device, curl in CI
     votes.lua            vote cooldown, and what to tell the user
+    playable.lua         which stations a list hides or greys, by codec
   playlist.lua           PLS/M3U unwrapping — and refusing to unwrap HLS
   lib/json.lua           rapidjson when present, pure-Lua fallback otherwise
 
   koaudio/               ← shared core, vendored into podcast.koplugin
     player.lua           the state machine; the only thing UIs talk to
     detect.lua           device → backend selection
-    backends/            mpv (works), android · gstreamer · alsa (stubs), null
+    codecs.lua           codec names, and whether a backend plays one
+    backends/            mpv (works), gstreamer (written, MP3 only; its
+                         gst_sniff.awk checks a stream's codec), android ·
+                         alsa (stubs), null
 ```
 
 Two seams carry the weight. **`koaudio`** is the audio abstraction: one state
@@ -114,10 +135,12 @@ Needs `luajit` and `mpv`. No luarocks, no KOReader checkout — `just emulator`
 downloads a real KOReader release build for you.
 
 ```sh
-just test              # 166 unit tests, dependency-free runner
+just test              # 249 unit tests, dependency-free runner
 just check             # syntax-check every Lua file
-just fuzz              # seeded fuzzing: saved lists, session, vote replies
-just emulator-smoke    # load into real KOReader, assert 24 widget checks
+just fuzz              # seeded fuzzing: saved lists, session, vote replies,
+                       # codec strings, the GStreamer codec sniffer
+just gst-smoke         # drive gst_control.sh against a local GStreamer
+just emulator-smoke    # load into real KOReader, assert 27 widget checks
 just emulator          # launch real KOReader to click around (Tools -> Radio)
 just cli search --tag jazz
 just install-kobo      # copy onto a Kobo mounted as USB mass storage

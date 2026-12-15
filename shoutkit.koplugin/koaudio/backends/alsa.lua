@@ -28,6 +28,9 @@ AlsaBackend.__index = AlsaBackend
 
 AlsaBackend.name = "alsa"
 AlsaBackend.capabilities = { pause = false, seek = false, volume = true, metadata = false }
+-- No `codecs` set yet: ALSA takes PCM, and which decoder goes in front of it
+-- (and so which codecs this plays) is undecided. Without a set the plugin does
+-- not filter. Declare one when the decoder is chosen.
 
 function AlsaBackend.is_available()
     if not Util.has_command("aplay") then

@@ -151,6 +151,53 @@ UIManager:scheduleIn(1, function()
         assert(now_playing._poll == nil)
     end)
 
+    step("NowPlaying on a backend with no live volume and no metadata", function()
+        local backend = NullBackend.new{ scripted = { { state = "playing" } } }
+        backend.capabilities = { pause = true, seek = true, volume = false, metadata = false }
+        local quiet = Player.new{ backend_instance = backend }
+        local quiet_session = Session.new{ player = quiet }
+        assert(quiet_session:play(station:to_item()))
+        quiet_session:tick()
+        local screen = NowPlaying.new{ session = quiet_session, config = config, station = station }
+        screen:show()
+        assert(screen.last_text:find("Smoke FM", 1, true), "station name missing")
+        assert(screen.last_text:find("No track info", 1, true), "no 'No track info' line")
+        local row = screen:_volume_row()
+        assert(#row == 1 and row[1].enabled == false, "volume buttons still offered")
+        assert(screen:_poll_interval() == NowPlaying.QUIET_POLL_INTERVAL, "still polling every second")
+        screen:close()
+        quiet_session:stop()
+    end)
+
+    step("Browse hides and marks what an MP3-only backend cannot play", function()
+        local aac = Station.from_api{
+            stationuuid = "uuid-aac", name = "Smoke AAC", url = "http://x/aac",
+            codec = "AAC+", bitrate = 64, lastcheckok = 1,
+        }
+        local browse = Browse.new{
+            directory = {}, config = config, accepts = { mp3 = true },
+            on_play = function() end,
+        }
+        browse:_show_stations("Smoke", { station, aac })
+        assert(browse.menu and #browse.menu.item_table == 2, "expected the MP3 station and a count row")
+        assert(browse.menu.item_table[2].action == "hidden")
+        browse:_close_menu()
+
+        config:toggle_favourite(aac)
+        browse:favourites()
+        assert(browse.menu and browse.menu.item_table[1].dim == true, "favourite not marked")
+        browse:_close_menu()
+        config:toggle_favourite(aac)
+    end)
+
+    step("the MediaTek warning builds as a real ConfirmBox", function()
+        local ConfirmBox = require("ui/widget/confirmbox")
+        local MtkWarning = require("ui/mtkwarning")
+        local box = ConfirmBox:new{ text = MtkWarning.text(require("gettext")), ok_text = "Play" }
+        UIManager:show(box)
+        UIManager:close(box)
+    end)
+
     step("Browse:_show_stations builds a Menu", function()
         local browse = Browse.new{
             directory = { transport = {} },
@@ -236,6 +283,13 @@ UIManager:scheduleIn(1, function()
         plugin:stop()
         assert(plugin.now_playing == nil and plugin._background == nil)
         assert(not plugin:_is_playing())
+
+        -- A stream that turned out to be AAC: explained, and remembered.
+        plugin.current_station = station
+        plugin:_on_session_event("failed", {
+            error = "unsupported codec: aac", error_kind = "unsupported_codec", codec = "aac",
+        })
+        assert(plugin.config:station_codec(station) == "aac", "codec not remembered")
     end)
 
     -- The paths that only exist on device: KOReader's own luasocket/luasec

@@ -8,6 +8,7 @@ to be playable with the network down and the directory unreachable, which a
 UUID alone is not.
 ]]
 
+local Codecs = require("koaudio.codecs")
 local Station = require("directory.station")
 
 local Config = {}
@@ -20,6 +21,12 @@ local DEFAULTS = {
     -- this is opt-in per session rather than something the plugin assumes.
     auto_connect = false,
     result_limit = 60,
+    -- Directory lists hide stations whose codec the backend cannot decode
+    -- (an AAC station on an MTK Kobo). On: list them anyway, marked.
+    show_all_codecs = false,
+    -- The one-time warning about the MediaTek Bluetooth driver; turned off
+    -- once it has been shown, and back on from the settings menu.
+    mtk_bluetooth_warning = true,
 }
 
 --- How many entries each history list keeps. Both are bounded because
@@ -30,6 +37,9 @@ Config.SEARCH_LIMIT = 15
 --- Longer queries are cut, not refused: nobody types 200 characters on an
 -- e-ink keyboard, so anything longer came from a paste or a corrupt file.
 Config.SEARCH_MAX_LENGTH = 200
+--- Codecs heard from streams that the directory got wrong, newest first.
+-- Bounded for the same reason as the history lists.
+Config.CODEC_NOTES_LIMIT = 100
 
 local function open_store()
     local ok, LuaSettings = pcall(require, "luasettings")
@@ -243,6 +253,63 @@ end
 
 function Config:clear_searches()
     self:set("search_history", {})
+end
+
+--- The key a codec note is stored under: the directory UUID when there is
+-- one, the URL otherwise, and nil for anything that has neither.
+local function codec_key(station)
+    if type(station) ~= "table" then return nil end
+    if type(station.uuid) == "string" and station.uuid ~= "" then return "uuid:" .. station.uuid end
+    if type(station.url) == "string" and station.url ~= "" then return "url:" .. station.url end
+    return nil
+end
+
+--- Codec notes as a clean list of { key =, codec = }, whatever the file holds.
+function Config:_codec_notes()
+    local notes, seen = {}, {}
+    for _, entry in ipairs(saved_list(self:get("codec_notes"), Config.CODEC_NOTES_LIMIT)) do
+        if type(entry) == "table" and type(entry.key) == "string" and not seen[entry.key] then
+            local codec = Codecs.normalize(entry.codec)
+            if codec then
+                seen[entry.key] = true
+                notes[#notes + 1] = { key = entry.key, codec = codec }
+            end
+        end
+    end
+    return notes
+end
+
+--- Records the codec a station actually sent, when the stream showed the
+-- directory's listing to be wrong. Later lists use it instead of the listing.
+-- Returns true when something was stored.
+function Config:note_codec(station, codec)
+    local key = codec_key(station)
+    codec = Codecs.normalize(codec)
+    if not key or not codec then return false end
+    local list = { { key = key, codec = codec } }
+    for _, note in ipairs(self:_codec_notes()) do
+        if #list >= Config.CODEC_NOTES_LIMIT then break end
+        if note.key ~= key then list[#list + 1] = note end
+    end
+    self:set("codec_notes", list)
+    return true
+end
+
+--- A function from station to the codec to judge it by: what its stream was
+-- heard to send, if a note says, otherwise the directory's listing (which may
+-- be nil). The notes are read once, so a whole list costs one settings read.
+function Config:codec_reader()
+    local heard = {}
+    for _, note in ipairs(self:_codec_notes()) do heard[note.key] = note.codec end
+    return function(station)
+        local key = codec_key(station)
+        if key and heard[key] then return heard[key] end
+        return type(station) == "table" and station.codec or nil
+    end
+end
+
+function Config:station_codec(station)
+    return self:codec_reader()(station)
 end
 
 function Config:last_station()

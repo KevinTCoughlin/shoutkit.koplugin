@@ -38,8 +38,45 @@
   against the other mirrors, and a station already voted for shows "Voted".
 - `just fuzz`: a seeded fuzz harness (`spec/fuzz.lua`) for the saved lists, the
   playback session and vote replies. A fixed slice runs in `just test`.
+- Codec filtering. Backends declare the codecs they decode (`Backend.codecs`;
+  GStreamer: MP3; Android: MP3, AAC, Ogg, Opus, FLAC; mpv: no limit), with the
+  names in `koaudio/codecs.lua`. Directory lists hide stations the backend
+  cannot decode and add a row saying how many; favourites and recently played
+  keep them greyed and ask before playing one. A missing or unrecognised codec
+  is never a reason to hide. New setting: *Radio → Settings → Show stations
+  this device can't play*.
+- The GStreamer control script checks the first 16 KB of a stream or file
+  (`gst_sniff.awk`) and refuses AAC, MP4, Ogg, FLAC and HLS with
+  `error_kind=unsupported_codec` and `fatal=1` (`docs/PROTOCOL.md`), where it
+  used to sit in PLAYING making no sound. The session reports a fatal error
+  once instead of reconnecting, and the plugin says what the station really
+  sends and remembers it for later lists (bounded to 100 stations).
+- The now-playing screen on a backend without live volume or track metadata:
+  no Volume −/+ (one disabled row says to use the speaker), the station name
+  and *No track info*, and a five-second poll once playing steadily.
+- A one-time warning about the MediaTek Bluetooth driver bug before the first
+  station plays on an MTK Kobo, with *Radio → Settings → Warn about the
+  MediaTek Bluetooth bug* to see it again.
+- `just fuzz` covers codec strings, the list filter, codec notes and the
+  sniffer; `just gst-smoke` covers an AAC stream and file, a server that sends
+  nothing, and a hostile URL.
+
+### Changed
+- The GStreamer backend reports `playing` only once the first bytes of a stream
+  have arrived and been judged decodable. A station that accepts the
+  connection and sends nothing stays `buffering`, and is reported as never
+  having played instead of being retried as a dropped stream.
 
 ### Fixed
+- A station URL can no longer run shell commands through the GStreamer control
+  script, which pasted it unquoted into the `sh -c` line that starts the fetch
+  and the pipeline (`http://x/;touch /tmp/f` ran `touch`).
+- The now-playing screen no longer repaints one second after opening with the
+  same text; on e-ink that was a visible flash.
+- The fuzz harness's random source gave the same first draw to runs of about
+  2,000 neighbouring cases, so the 1,500-case slice in `just test` only ever
+  took one branch of each target's first decision. It now discards a few rounds
+  first.
 - A `favourites` setting that is not a list (a hand edit, a damaged file) no
   longer raises when the favourites menu opens or a station is starred.
 - Removing a favourite that the settings file held twice now removes both
