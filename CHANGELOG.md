@@ -60,6 +60,13 @@
 - `just fuzz` covers codec strings, the list filter, codec notes and the
   sniffer; `just gst-smoke` covers an AAC stream and file, a server that sends
   nothing, and a hostile URL.
+- `koaudio` playback speed, upstreamed from podcast.koplugin #16: a `speed`
+  capability, `Player:set_speed`/`can_change_speed` (0.25–4, pitch kept, the
+  rate remembered for later plays), mpv starting at `--speed` with pitch
+  correction and taking a `speed` command, and a `speed=` status line. Only mpv
+  and null declare it. A live stream always plays at 1×, so the radio offers
+  no speed control on any backend; specs and the session fuzz target hold it
+  to that. `docs/PROTOCOL.md` and `docs/BACKENDS.md` describe it.
 
 ### Changed
 - The GStreamer backend reports `playing` only once the first bytes of a stream

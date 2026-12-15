@@ -204,4 +204,177 @@ describe("mpv control script status file", function()
         assert_.equal("error", status.state)
         assert_.equal("boom state=stopped", status.error)
     end)
+
+    it("applies a speed command in range, reports it, and keeps elapsed in media time", function()
+        local path = package.path:match("([^;]*)%?%.lua")
+        local script = assert(loadfile(path .. "koaudio/backends/mpv_control.lua"))
+        local status_path, command_path = os.tmpname(), os.tmpname()
+        local properties = { speed = 1, ["time-pos"] = 90.7, duration = 1800 }
+        local timers = {}
+        local mp = {
+            get_property_native = function() return {} end,
+            get_property_bool = function(name) return properties[name] == true end,
+            get_property = function(name) return properties[name] end,
+            get_property_number = function(name) return properties[name] end,
+            set_property_bool = function(name, value) properties[name] = value end,
+            set_property_number = function(name, value) properties[name] = value end,
+            commandv = function() end,
+            observe_property = function() end,
+            add_periodic_timer = function(_, fn) timers[#timers + 1] = fn end,
+            register_event = function() end,
+        }
+        setfenv(script, setmetatable({
+            mp = mp,
+            os = setmetatable({
+                getenv = function(name)
+                    if name == "KOAUDIO_STATUS" then return status_path end
+                    if name == "KOAUDIO_COMMAND" then return command_path end
+                end,
+            }, { __index = os }),
+        }, { __index = _G }))
+        script()
+        local handle = assert(io.open(command_path, "w"))
+        handle:write("1 speed 1.500\n2 speed 0.01\n3 speed fast\n4 speed 1e9\n")
+        handle:close()
+        -- The second timer polls commands; the first writes the status.
+        timers[2]()
+        timers[1]()
+        local status = Util.parse_status(Util.read_file(status_path))
+        os.remove(command_path)
+        os.remove(status_path)
+        assert_.equal(1.5, properties.speed, "only the in-range rate is applied")
+        assert_.equal("1.500", status.speed)
+        assert_.equal("90", status.elapsed)
+        assert_.equal("4", status.seq)
+    end)
+end)
+
+describe("Player playback speed", function()
+    local Util = require("koaudio.util")
+
+    --- A backend instance of `module` that records calls but plays nothing.
+    local function instance_of(module)
+        local calls = {}
+        local backend = setmetatable({ calls = calls }, { __index = module })
+        backend.play = function(_, item, opts) calls[#calls + 1] = { "play", item.url, opts }; return true end
+        backend.stop = function() return true end
+        backend.poll = function() return { state = "playing", elapsed = "1" } end
+        backend.is_running = function() return true end
+        return backend
+    end
+
+    it("changes the rate where the backend declares it, and remembers it for the next play", function()
+        local player, backend = player_with{ { state = "playing", elapsed = "10" } }
+        assert_.truthy(player:can_change_speed())
+        assert_.truthy(player:set_speed(1.5))
+        assert_.equal(1.5, player.speed)
+        -- Nothing playing yet: remembered, and the next play starts at it.
+        assert_.len(0, backend.calls)
+        player:play{ url = "file:///ep.mp3", kind = "file" }
+        assert_.equal(1.5, backend.speed)
+        player:tick()
+        assert_.truthy(player:set_speed(2))
+        assert_.equal("speed", backend.calls[#backend.calls].verb)
+        assert_.equal(2, backend.calls[#backend.calls].arg)
+    end)
+
+    it("refuses a rate that is not a number, and clamps a wild one", function()
+        local player = player_with()
+        assert_.falsy(player:set_speed("fast"))
+        assert_.falsy(player:set_speed(0 / 0))
+        assert_.falsy(player:set_speed(nil))
+        assert_.truthy(player:set_speed(100))
+        assert_.equal(Player.SPEED_MAX, player.speed)
+        assert_.truthy(player:set_speed(0))
+        assert_.equal(Player.SPEED_MIN, player.speed)
+        assert_.equal(1, Player.new{ backend_instance = NullBackend.new{}, speed = "junk" }.speed)
+    end)
+
+    it("does not send a rate to a stopped player, but keeps it", function()
+        local player, backend = player_with{ { state = "playing" } }
+        player:play{ url = "file:///ep.mp3", kind = "file" }
+        player:stop()
+        local before = #backend.calls
+        assert_.truthy(player:set_speed(1.25))
+        assert_.equal(before, #backend.calls)
+        assert_.equal(1.25, player.speed)
+    end)
+
+    it("plays a live stream at 1×, whatever rate is remembered, and refuses to change it", function()
+        local player, backend = player_with({ { state = "playing" } }, { speed = 1.5 })
+        player:play{ url = "http://radio/stream", kind = "stream" }
+        assert_.equal(1, backend.speed)
+        assert_.falsy(player:can_change_speed())
+        local ok, err = player:set_speed(1.2)
+        assert_.falsy(ok)
+        assert_.contains(err, "live stream")
+        for _, call in ipairs(backend.calls) do assert_.truthy(call.verb ~= "speed") end
+        -- The remembered rate is untouched, for the next file.
+        assert_.equal(1.5, player.speed)
+        player:play{ url = "file:///ep.mp3", kind = "file" }
+        assert_.equal(1.5, backend.speed)
+    end)
+
+    for _, name in ipairs({ "gstreamer", "alsa", "android" }) do
+        it(name .. " has no speed control, and plays at 1×", function()
+            local module = require("koaudio.backends." .. name)
+            assert_.falsy(module.capabilities.speed)
+            local backend = instance_of(module)
+            local player = Player.new{ backend_instance = backend, speed = 1.5 }
+            assert_.falsy(player:can_change_speed())
+            local ok, err = player:set_speed(1.5)
+            assert_.falsy(ok)
+            assert_.contains(err, "cannot change speed")
+            player:play{ url = "/ep.mp3", kind = "file" }
+            assert_.equal(1, backend.calls[1][3].speed)
+        end)
+    end
+
+    it("mpv declares it, and sends the rate clamped", function()
+        local Mpv = require("koaudio.backends.mpv")
+        assert_.truthy(Mpv.capabilities.speed)
+        local dir = os.tmpname()
+        os.remove(dir)
+        os.execute("mkdir -p '" .. dir .. "'")
+        local backend = Mpv.new{ runtime_dir = dir }
+        -- "Running" without a process: only the command file is read.
+        backend.pid = "no-process"
+        assert_.truthy(backend:set_speed(1.5))
+        assert_.truthy(backend:set_speed(9))
+        local text = Util.read_file(backend.command_path)
+        os.execute("rm -rf '" .. dir .. "'")
+        assert_.contains(text, "1 speed 1.500")
+        assert_.contains(text, "2 speed 4.000")
+    end)
+
+    it("mpv starts at the rate, with pitch correction on", function()
+        local Mpv = require("koaudio.backends.mpv")
+        local dir = os.tmpname()
+        os.remove(dir)
+        os.execute("mkdir -p '" .. dir .. "'")
+        local backend = Mpv.new{ runtime_dir = dir }
+        -- Nothing is spawned: the command line is captured and a pid written.
+        local real_execute, commands = os.execute, {}
+        os.execute = function(cmd)
+            commands[#commands + 1] = cmd
+            local f = io.open(backend.pid_path, "w")
+            f:write("12345\n")
+            f:close()
+            return 0
+        end
+        local ok_play, err = pcall(function()
+            assert_.truthy(backend:play({ url = "file:///ep.mp3", kind = "file" }, { volume = 50, speed = 1.5 }))
+            assert_.equal(1.5, backend.speed)
+            backend.pid = nil
+            assert_.truthy(backend:play({ url = "file:///ep.mp3", kind = "file" }, { volume = 50, speed = 99 }))
+            assert_.equal(4, backend.speed)
+            backend.pid = nil
+        end)
+        os.execute = real_execute
+        os.execute("rm -rf '" .. dir .. "'")
+        assert(ok_play, err)
+        assert_.contains(commands[1], "--speed=1.500")
+        assert_.contains(commands[1], "--audio-pitch-correction=yes")
+        assert_.contains(commands[2], "--speed=4.000")
+    end)
 end)

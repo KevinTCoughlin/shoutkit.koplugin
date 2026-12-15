@@ -26,6 +26,7 @@ volume=60
 elapsed=37
 duration=0
 seq=3
+speed=1.000
 ```
 
 | Key | Meaning |
@@ -37,12 +38,13 @@ seq=3
 | `codec` | Short codec name as the decoder reports it |
 | `bitrate` | **Kilobits per second**, integer. Players reporting bits must divide. |
 | `volume` | 0–100 |
-| `elapsed` | Whole seconds into the item; meaningless for a live stream |
+| `elapsed` | Whole seconds into the item, in **media time** whatever the playback rate; meaningless for a live stream |
 | `duration` | Whole seconds, `0` for a live stream |
 | `error` | Present only when `state=error`; a short human-readable reason |
 | `error_kind` | Optional, with `error`: a machine-readable reason. `unsupported_codec` means the item is in a codec this player cannot decode (and `codec` names it) |
 | `fatal` | Optional, with `error`: `1` means the same item will fail the same way, so the controller reports it instead of reconnecting |
 | `seq` | Highest command sequence number the player has applied |
+| `speed` | Optional: the playback rate the player is applying, e.g. `1.500`. Only a backend with `capabilities.speed` writes it |
 
 Rules:
 
@@ -79,6 +81,7 @@ append-only and safe to re-read from the start.
 | `seek` | seconds, signed | Relative. Refused above for live streams. |
 | `seek_to` | seconds | Absolute |
 | `loadfile` | URL | Replace the current item without respawning |
+| `speed` | rate, 0.25–4 | Playback rate, pitch kept. Out of range or not a number: ignored. Only for a backend with `capabilities.speed`; refused above for live streams |
 
 Rules:
 
@@ -87,6 +90,11 @@ Rules:
   like commands from the future.
 - The argument may contain spaces; everything after the verb is the argument.
 - A verb the player does not recognise is ignored, not an error.
+- **Speed does not change what `elapsed` means.** It stays the position in the
+  item, so saved positions and `seek_to` need no conversion at any rate. A
+  host that wants the wall time left divides the media time left by the rate.
+  The rate an item starts at is a startup argument (mpv's `--speed`), not a
+  command sent once it is running, so the first second is not at 1×.
 
 ## What a new backend must implement
 

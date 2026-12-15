@@ -11,16 +11,18 @@ is the minimal complete example; `mpv.lua` is the reference one.
 
 ```lua
 Backend.name               -- string
-Backend.capabilities       -- { pause =, seek =, volume =, metadata = } booleans
+Backend.capabilities       -- { pause =, seek =, volume =, metadata =, speed = } booleans
 Backend.codecs             -- optional set, e.g. { mp3 = true }; nil = plays anything
 Backend.is_available()     -- -> true | false, reason        (no instance needed)
 Backend.new(opts)          -- -> instance
 
 instance:play(item, opts)  -- item = { url =, title =, kind = "stream"|"file" }
+                           -- opts = { volume =, speed = }
 instance:stop()
 instance:pause() / :resume()
 instance:seek(seconds) / :seek_to(seconds)
 instance:set_volume(0..100)
+instance:set_speed(rate)   -- only with capabilities.speed; 0.25..4, pitch kept
 instance:poll()            -- -> status table | nil. MUST NOT BLOCK.
 instance:is_running()      -- -> boolean
 ```
@@ -88,6 +90,31 @@ stays `buffering` and is reported as never having played, rather than being
 retried as a drop. If `od` or `awk` is missing the verdict is `unknown` and the
 bytes go through as before; whether busybox on the device has both is one of
 the open device checks in the roadmap.
+
+## Playback speed
+
+`capabilities.speed` says the backend can change the playback rate with the
+pitch kept. `Player:set_speed(rate)` clamps to 0.25–4 (`Player.SPEED_MIN`,
+`SPEED_MAX`; a host offers narrower steps), remembers the rate like the volume
+and passes it to every later `play()` as `opts.speed`.
+`Player:can_change_speed()` is the gate a UI checks: the backend declares the
+capability and has `set_speed`, and the item is not a live stream. A live
+stream always plays at 1×, whatever rate is remembered, since there is nothing
+ahead of the live edge to play faster. Positions stay in media time at any
+rate (see `docs/PROTOCOL.md`).
+
+| Backend | Speed | Why |
+|---|---|---|
+| `mpv` | yes | starts at `--speed` with `--audio-pitch-correction=yes`; the `speed` command changes it, and the status file reports `speed=` |
+| `gstreamer` | no | a rate is a seek event with `rate` set (`scaletempo` keeps the pitch), which `gst-launch` cannot send; baking it in at start would make `elapsed`, counted from the wall clock, wrong by that factor |
+| `alsa` | no | `aplay` takes PCM at a fixed rate; the decoder in front of it would have to time-stretch |
+| `android` | not yet | `setPlaybackParams(...setSpeed(rate))`, API 23+; notes in the stub |
+| `null` | yes | records the rate, for tests |
+
+The radio never offers speed: every station is a live stream, so
+`can_change_speed()` is false for it on every backend and Now playing has no
+speed control. The capability is there for podcast.koplugin, which vendors
+koaudio.
 
 ## A backend with no live volume and no track metadata
 

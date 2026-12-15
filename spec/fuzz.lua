@@ -5,9 +5,9 @@ itself, or that run as a state machine over time.
   persisted   the saved lists (recently played, search history, favourites,
               last station) read back from a corrupt or hand-edited settings
               file, then updated
-  session     random play/stop/drop/sleep/volume sequences against a fake
-              backend and a fake clock, checking the reconnect and sleep
-              timer promises
+  session     random play/stop/drop/sleep/volume/speed sequences against a
+              fake backend and a fake clock, checking the reconnect and sleep
+              timer promises, and that a live stream always plays at 1x
   vote        mangled vote replies and HTTP statuses through the directory
               client and the vote wording
   codec       codec strings from the directory, MIME types and decoder names
@@ -259,15 +259,30 @@ end
 local function fuzz_backend(r)
     local backend = {
         name = "fuzz",
-        capabilities = { pause = r.chance(0.8), volume = r.chance(0.7) },
-        status = nil, plays = 0, running = false, fail_play = nil,
+        capabilities = { pause = r.chance(0.8), volume = r.chance(0.7), speed = r.chance(0.5) },
+        status = nil, plays = 0, running = false, fail_play = nil, item = nil,
     }
-    function backend:play(item)
+    function backend:play(item, opts)
         if not item or type(item.url) ~= "string" then return false, "no URL" end
         if self.fail_play then return false, self.fail_play end
+        local speed = opts and opts.speed
+        check(type(speed) == "number" and speed >= Player.SPEED_MIN and speed <= Player.SPEED_MAX,
+            "play() got a rate out of range: " .. tostring(speed))
+        -- A live stream always plays at 1x, and so does a backend without speed.
+        if item.kind == "stream" or not self.capabilities.speed then
+            check(speed == 1, "played a stream or a speedless backend at " .. tostring(speed))
+        end
         self.plays = self.plays + 1
         self.running = true
         self.status = nil
+        self.item = item
+        return true
+    end
+    function backend:set_speed(rate)
+        check(self.capabilities.speed, "set_speed on a backend without the capability")
+        check(not (self.item and self.item.kind == "stream"), "set_speed on a live stream")
+        check(type(rate) == "number" and rate >= Player.SPEED_MIN and rate <= Player.SPEED_MAX,
+            "speed out of range: " .. tostring(rate))
         return true
     end
     function backend:stop() self.running = false return true end
@@ -307,7 +322,7 @@ function targets.session(r)
     for step = 1, r.int(5, 120) do
         local before_plays = backend.plays
         local event_count = #events
-        local action = r.int(1, 12)
+        local action = r.int(1, 13)
         trail[#trail + 1] = action .. ":" .. tostring(player.state) .. (session.pending and "+p" or "")
         if #trail > 8 then table.remove(trail, 1) end
         if action == 1 then
@@ -350,6 +365,16 @@ function targets.session(r)
             check(not session.item, "a direct stop left something to reconnect")
         elseif action == 8 then
             player:toggle()
+        elseif action == 13 then
+            -- The radio never offers speed, but a stray call must not reach a
+            -- live stream, and a file must keep a rate in range.
+            local rate = r.chance(0.7) and (r.next() * 5 - 0.5) or random_scalar(r)
+            local ok = player:set_speed(rate)
+            if (player.item and player.item.kind == "stream") or not backend.capabilities.speed then
+                check(not ok, "set_speed accepted for a stream or a speedless backend")
+            end
+            check(player.speed >= Player.SPEED_MIN and player.speed <= Player.SPEED_MAX,
+                "player speed out of range: " .. tostring(player.speed))
         else
             backend.status = r.chance(0.9) and { state = r.pick(STATES), error = random_scalar(r) } or nil
             now = now + (r.chance(0.8) and r.int(0, 20) or r.int(0, 4000))

@@ -638,6 +638,88 @@ describe("Playback across the file manager and the reader", function()
     end)
 end)
 
+describe("No playback speed on the radio", function()
+    --- Every button text in a ButtonDialog's rows, lower-cased.
+    local function button_texts(dialog)
+        local texts = {}
+        for _, row in ipairs(dialog.buttons or {}) do
+            for _, button in ipairs(row) do texts[#texts + 1] = tostring(button.text):lower() end
+        end
+        return texts
+    end
+
+    --- Every menu entry's text under the plugin's menu, submenus included.
+    local function menu_texts(p)
+        local items, texts = {}, {}
+        p:addToMainMenu(items)
+        local function walk(list)
+            for _, e in ipairs(list or {}) do
+                local text = type(e.text_func) == "function" and e.text_func() or e.text
+                texts[#texts + 1] = tostring(text):lower()
+                walk(e.sub_item_table)
+            end
+        end
+        walk(items.shoutkit.sub_item_table)
+        return texts
+    end
+
+    it("plays a station at 1× on a backend that could change speed, and offers no control", function()
+        UI:reset()
+        local radio = fresh_radio({ now = 1000 })
+        local fm = instance("filemanager")
+        local backend = radio.player.backend
+        -- The null backend declares speed, as mpv does; a rate remembered from
+        -- anywhere must still not reach a live stream.
+        assert_.truthy(radio.player:capabilities().speed)
+        radio.player.speed = 1.5
+        radio:play(station("live", "MP3"))
+        assert_.truthy(radio:is_playing())
+        assert_.equal(1, backend.speed)
+        assert_.falsy(radio.player:can_change_speed())
+        for _, call in ipairs(backend.calls) do assert_.truthy(call.verb ~= "speed", "sent a rate") end
+
+        -- Now playing, its sleep chooser, and both screens' menus.
+        local np = radio.now_playing
+        assert_.truthy(np and np.dialog, "Now playing did not open")
+        local shown = { button_texts(UI:last("ButtonDialog")) }
+        np:_choose_sleep()
+        shown[#shown + 1] = button_texts(UI:last("ButtonDialog"))
+        shown[#shown + 1] = menu_texts(fm)
+        shown[#shown + 1] = menu_texts(instance("reader"))
+        for _, texts in ipairs(shown) do
+            assert_.truthy(#texts > 0)
+            for _, text in ipairs(texts) do
+                assert_.falsy(text:find("speed", 1, true), "a speed control: " .. text)
+                assert_.falsy(text:find("\195\151", 1, true), "a rate label: " .. text)
+            end
+        end
+        radio:stop()
+    end)
+
+    it("reconnects a dropped stream at 1× too", function()
+        UI:reset()
+        local clock = { now = 1000 }
+        local radio = fresh_radio(clock)
+        instance("filemanager")
+        radio.player.speed = 2
+        radio:play(station("drop", "MP3"))
+        radio.session:tick()
+        local backend = radio.player.backend
+        backend.scripted = { { state = "error", error = "dropped" } }
+        radio.session:tick()
+        backend.scripted = { { state = "playing" } }
+        for _ = 1, 40 do
+            clock.now = clock.now + 5
+            radio.session:tick()
+        end
+        local plays = 0
+        for _, call in ipairs(backend.calls) do if call.verb == "play" then plays = plays + 1 end end
+        assert_.truthy(plays > 1, "never reconnected")
+        assert_.equal(1, backend.speed)
+        radio:stop()
+    end)
+end)
+
 for _, name in ipairs(STUBBED) do
     package.preload[name] = nil
     package.loaded[name] = nil
