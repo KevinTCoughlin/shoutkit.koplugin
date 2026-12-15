@@ -11,12 +11,12 @@ is the minimal complete example; `mpv.lua` is the reference one.
 
 ```lua
 Backend.name               -- string
-Backend.capabilities       -- { pause =, seek =, volume =, metadata =, speed = } booleans
+Backend.capabilities       -- { pause =, seek =, volume =, metadata =, speed =, headers = } booleans
 Backend.codecs             -- optional set, e.g. { mp3 = true }; nil = plays anything
 Backend.is_available()     -- -> true | false, reason        (no instance needed)
 Backend.new(opts)          -- -> instance
 
-instance:play(item, opts)  -- item = { url =, title =, kind = "stream"|"file" }
+instance:play(item, opts)  -- item = { url =, title =, kind = "stream"|"file", headers = }
                            -- opts = { volume =, speed = }
 instance:stop()
 instance:pause() / :resume()
@@ -115,6 +115,35 @@ The radio never offers speed: every station is a live stream, so
 `can_change_speed()` is false for it on every backend and Now playing has no
 speed control. The capability is there for podcast.koplugin, which vendors
 koaudio.
+
+## Request headers
+
+`capabilities.headers` says the backend sends `item.headers` (`{ name = value }`)
+with every HTTP request it makes for the item. They are for a server that wants
+a sign-in, such as podcast.koplugin streaming from Audiobookshelf with an
+`Authorization` header; the radio never sets them. A host checks the capability
+before handing a backend an item that needs them, because a backend without it
+ignores `item.headers` and the server answers 401.
+
+A header usually carries a credential, so it never goes on a command line: any
+user on the machine can read another process's arguments with `ps` or
+`/proc/<pid>/cmdline`. How mpv does it is in `docs/PROTOCOL.md` ("Request
+headers"). In short: `http-header-fields` in `<base>.headers.conf`, written by
+`Util.write_private` (mode 0600 from the moment it exists), passed as
+`--include=<path>`, and deleted as soon as mpv reports in, when it exits, at
+stop, and when the start fails.
+
+`play()` refuses, with `unsafe request header`, a name that is not an HTTP
+token or a value with a control character or a comma (the separator in mpv's
+list), rather than let one header become two.
+
+| Backend | Headers | Why |
+|---|---|---|
+| `mpv` | yes | `http-header-fields` from a 0600 `--include` file |
+| `gstreamer` | no | it fetches with `wget` or `curl` on a command line, so headers would need a private config file of their own, as mpv's do |
+| `alsa` | no | no fetcher chosen yet |
+| `android` | not yet | `MediaPlayer.setDataSource(context, uri, headers)` |
+| `null` | no | |
 
 ## A backend with no live volume and no track metadata
 
