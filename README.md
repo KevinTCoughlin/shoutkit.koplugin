@@ -11,10 +11,12 @@ and no speaker.
 
 > **Status: early, but it runs.** The directory client, the playback core and
 > the KOReader UI all work and are tested — the UI against a real KOReader build
-> (`just emulator-smoke`, 27 checks including live HTTPS through KOReader's own
-> luasec). The gap is **audio backends**: only mpv is implemented, so on an
-> actual e-reader the menu loads and browsing works, but playing a station
-> reports that there is no usable backend. See [ROADMAP.md](ROADMAP.md).
+> (`just emulator-smoke`: 28 widget checks including live HTTPS through
+> KOReader's own luasec, then 45 more across two runs that play a station while
+> moving between the file manager and books, and quit). The gap is **audio
+> backends**: only mpv is implemented, so on an actual e-reader the menu loads
+> and browsing works, but playing a station reports that there is no usable
+> backend. See [ROADMAP.md](ROADMAP.md).
 
 ## What works today
 
@@ -41,6 +43,11 @@ playback → live ICY track metadata, through the same modules the plugin uses.
 
 Inside KOReader (**Tools → Radio**) there is also:
 
+- **Radio while you read.** Start a station from the file manager and open a
+  book: it keeps playing. The same *Radio* menu is in the reader's *Tools*
+  tab, with *Now playing* and *Stop playback*, and the sleep timer and
+  reconnect carry on across every switch. Playback stops when KOReader exits,
+  restarts or powers off.
 - **Favourites** and **Recently played**, both stored as whole stations, so
   they play with the directory unreachable. Recently played keeps the last 20,
   one entry per station, and has a *Clear* row at the bottom.
@@ -76,7 +83,10 @@ Inside KOReader (**Tools → Radio**) there is also:
 ## Design
 
 ```
-main.lua                 menu wiring, the play sequence, background ticks
+main.lua                 menu wiring, one instance per screen; stops on exit
+  playback/radio.lua     the one owner of playback per KOReader process:
+                         player, session, background tick, now playing, the
+                         play sequence; outlives file manager <-> reader
   ui/browse.lua          lists, Trapper-wrapped network calls, NetworkMgr gating
   ui/nowplaying.lua      transport controls; repaints only on change
   ui/mtkwarning.lua      the one-time MediaTek Bluetooth warning
@@ -135,12 +145,13 @@ Needs `luajit` and `mpv`. No luarocks, no KOReader checkout — `just emulator`
 downloads a real KOReader release build for you.
 
 ```sh
-just test              # 249 unit tests, dependency-free runner
+just test              # 262 unit tests, dependency-free runner
 just check             # syntax-check every Lua file
 just fuzz              # seeded fuzzing: saved lists, session, vote replies,
                        # codec strings, the GStreamer codec sniffer
 just gst-smoke         # drive gst_control.sh against a local GStreamer
-just emulator-smoke    # load into real KOReader, assert 27 widget checks
+just emulator-smoke    # load into real KOReader: 28 widget checks, then
+                       # play across file manager <-> reader switches and exit
 just emulator          # launch real KOReader to click around (Tools -> Radio)
 just cli search --tag jazz
 just install-kobo      # copy onto a Kobo mounted as USB mass storage
@@ -154,6 +165,14 @@ harness instantiates the real widgets and fails on exactly that. It found the
 first one: `PluginLoader` puts only `<plugin>/?.lua` on `package.path` and never
 `?/init.lua`, so `require("koaudio")` can never resolve from inside a plugin —
 plugin code has to require the submodules directly.
+
+It found the second one too: KOReader builds a new instance of every plugin
+for each screen and closes the old one, and the plugin used to own its player
+and stop it on `CloseWidget` — so opening a book stopped the radio. Playback
+now lives in `playback/radio.lua`, once per process. The switch runs play
+through a scripted backend in CI; set `SHOUTKIT_SWITCH_URL` to a local HTTP
+stream to make them use the real mpv backend and check that no mpv process
+outlives KOReader.
 
 ## Installing on a device
 

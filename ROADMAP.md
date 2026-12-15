@@ -20,6 +20,14 @@ Ordered by what unblocks the most. Nothing here has a date.
 - [ ] Favourites round-trip through real `LuaSettings`
 - [ ] Decide the e-ink refresh policy for the now-playing screen by looking at
       it, not by reasoning about it
+- [x] Keep playing while reading. KOReader builds a plugin instance per screen,
+      and the plugin stopped the radio when the file manager's instance closed,
+      that is, whenever a book opened. Playback now has one owner per process
+      (`playback/radio.lua`), the *Radio* menu works the same in the reader,
+      and it stops on exit, restart, power-off and any `UIManager:quit()`.
+      Emulator-tested with a real mpv process (`just emulator-smoke`).
+  - [ ] On a device: the same across a real suspend and resume, where Wi-Fi
+        goes down under the stream
 
 ## v0.3 — a device that makes sound
 
@@ -66,7 +74,7 @@ this roadmap used to assume for all Kobos.
       return to Nickel. Shown before the first station plays on an MTK Kobo,
       then turned off; *Radio → Settings* turns it back on. The docs give no
       way to avoid the bug, so the plugin claims none and automates none
-      beyond the stop on teardown it already did.
+      beyond stopping playback when KOReader exits, which it already did.
   - [ ] On the device: does the panic happen on this route at all, and does
         anything (stopping playback before leaving KOReader, say) avoid it?
         If something does, do it on exit and say so in the warning.

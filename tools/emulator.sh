@@ -7,7 +7,8 @@
 # nothing here needs to modify KOReader itself. The published Linux build is
 # the same frontend the devices run.
 #
-#   tools/emulator.sh smoke   # headless, asserts every widget step passes
+#   tools/emulator.sh smoke   # headless: every widget step, then playback across
+#                             # file manager <-> reader switches and on exit
 #   tools/emulator.sh run     # interactive window, click around
 #
 # The SDL "dummy" video driver is what makes `smoke` work with no display at
@@ -48,49 +49,94 @@ echo "==> installing $PLUGIN_NAME"
 rm -rf "$KO_ROOT/plugins/$PLUGIN_NAME"
 cp -r "$REPO_DIR/$PLUGIN_NAME" "$KO_ROOT/plugins/"
 
-# A document directory, so KOReader opens the file manager rather than prompting.
+# A document directory, so KOReader opens the file manager rather than prompting,
+# and two books for the switch test to open.
 mkdir -p "$WORK_DIR/books"
 [ -f "$WORK_DIR/books/README.txt" ] || echo "shoutkit emulator scratch" > "$WORK_DIR/books/README.txt"
+printf 'Book A\n\nThe radio plays on.\n' > "$WORK_DIR/books/book-a.txt"
+printf 'Book B\n\nStill playing.\n' > "$WORK_DIR/books/book-b.txt"
 
-case "$MODE" in
-smoke)
+# One headless KOReader run with the given user patches; prints its SMOKE lines
+# and fails unless the patches report a clean tally. VAR=value arguments after
+# `--` are passed through to KOReader's environment.
+#   run_smoke <label> <log> <patch>... [-- VAR=value...]
+run_smoke() {
+    local label="$1" log="$2"; shift 2
+    local patches=() vars=()
+    while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do patches+=("$1"); shift; done
+    [ "${1:-}" = "--" ] && shift
+    vars=("$@")
+
     # A fresh data dir each run: a stale favourites file would make the
     # round-trip assertions pass for the wrong reason.
     rm -rf "$KO_DATA"
     mkdir -p "$KO_DATA/patches"
-    cp "$REPO_DIR/spec/emulator/2-shoutkit-smoke.lua" "$KO_DATA/patches/"
+    for patch in "${patches[@]}"; do cp "$REPO_DIR/spec/emulator/$patch" "$KO_DATA/patches/"; done
 
-    LOG="$WORK_DIR/smoke.log"
-    if [ "${SHOUTKIT_SMOKE_OFFLINE:-0}" = "1" ]; then
-        echo "==> running headless smoke test (offline: skipping live-API steps)"
-    else
-        echo "==> running headless smoke test"
-    fi
+    echo "==> $label"
     (
         cd "$KO_ROOT"
         timeout 120 env SDL_VIDEODRIVER=dummy KO_HOME="$KO_DATA" \
             SHOUTKIT_SMOKE_OFFLINE="${SHOUTKIT_SMOKE_OFFLINE:-0}" \
-            ./reader.lua -d "$WORK_DIR/books" > "$LOG" 2>&1
+            SHOUTKIT_SWITCH_BOOKS="$WORK_DIR/books" \
+            ${vars[@]+"${vars[@]}"} \
+            ./reader.lua -d "$WORK_DIR/books" > "$log" 2>&1
     ) || true
 
-    grep -a "SMOKE" "$LOG" | sed -e 's/^[0-9/:-]* *WARN *//' || true
+    grep -a "SMOKE" "$log" | sed -e 's/^[0-9/:-]* *WARN *//' || true
 
-    result="$(grep -a "SMOKE RESULT" "$LOG" | tail -1 || true)"
+    local result
+    result="$(grep -a "SMOKE RESULT" "$log" | tail -1 || true)"
     if [ -z "$result" ]; then
         echo
-        echo "FAILED: the smoke test never reported. Last lines of $LOG:"
-        tail -25 "$LOG"
-        exit 1
+        echo "FAILED: $label never reported. Last lines of $log:"
+        tail -25 "$log"
+        return 1
     fi
     # The patch reports its own tally; trust that over the exit code, since
     # KOReader exits 0 even when a scheduled task raised.
-    if ! echo "$result" | grep -q "0 failed"; then
+    if ! echo "$result" | grep -q " 0 failed"; then
         echo
-        echo "FAILED: $result"
-        exit 1
+        echo "FAILED: $label: $result"
+        return 1
     fi
-    echo
     echo "OK: $result"
+    echo
+}
+
+case "$MODE" in
+smoke)
+    if [ "${SHOUTKIT_SMOKE_OFFLINE:-0}" = "1" ]; then
+        offline=" (offline: skipping live-API steps)"
+    else
+        offline=""
+    fi
+    # SHOUTKIT_SWITCH_URL=http://... plays that stream through the detected
+    # backend (mpv) in the switch runs, instead of a scripted null backend.
+    switch_url="${SHOUTKIT_SWITCH_URL:-}"
+    status=0
+    run_smoke "widget smoke test$offline" "$WORK_DIR/smoke.log" \
+        2-shoutkit-smoke.lua || status=1
+    run_smoke "file manager <-> reader switch, leaving by the Exit event" \
+        "$WORK_DIR/switch-exit.log" 2-shoutkit-switch.lua 8-shoutkit-switch-exit.lua \
+        -- SHOUTKIT_SWITCH_EXIT=event SHOUTKIT_SWITCH_URL="$switch_url" || status=1
+    run_smoke "file manager <-> reader switch, leaving by closing the file manager" \
+        "$WORK_DIR/switch-close.log" 2-shoutkit-switch.lua 8-shoutkit-switch-exit.lua \
+        -- SHOUTKIT_SWITCH_EXIT=close SHOUTKIT_SWITCH_URL="$switch_url" || status=1
+    if [ -n "$switch_url" ]; then
+        # The backend is a real process here; nothing may outlive KOReader.
+        for log in "$WORK_DIR/switch-exit.log" "$WORK_DIR/switch-close.log"; do
+            for pid in $(grep -a "SMOKE switch backend pid:" "$log" | sed 's/.*pid: //'); do
+                if kill -0 "$pid" 2>/dev/null; then
+                    echo "FAILED: backend pid $pid from $(basename "$log") outlived KOReader"
+                    kill "$pid" 2>/dev/null || true
+                    status=1
+                fi
+            done
+        done
+    fi
+    [ "$status" -eq 0 ] && echo "OK: all smoke runs passed"
+    exit "$status"
     ;;
 run)
     mkdir -p "$KO_DATA"

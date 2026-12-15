@@ -259,37 +259,43 @@ UIManager:scheduleIn(1, function()
         end
     end)
 
-    step("plugin session wiring: now playing, background tick, events, stop", function()
-        local ShoutKit = require("main")
-        local plugin = ShoutKit:new{ ui = { menu = { registerToMainMenu = function() end } } }
-        plugin.player = Player.new{
-            backend_instance = NullBackend.new{ scripted = { { state = "playing" } } },
-        }
-        plugin.session = Session.new{
-            player = plugin.player,
-            on_event = function(name, detail) plugin:_on_session_event(name, detail) end,
-        }
-        assert(plugin.session:play(station:to_item()))
-        plugin:_ensure_background()
-        assert(plugin._background, "no background tick scheduled")
-        plugin:_open_now_playing(station)
-        assert(plugin.now_playing and plugin.now_playing.dialog, "now playing not open")
-        assert(plugin:_is_playing())
-        for _, event in ipairs({ "gave_up", "failed", "slept" }) do
-            plugin:_on_session_event(event, { attempts = 6, error = "smoke" })
-            assert(plugin.now_playing == nil, event .. " left now playing open")
-            plugin:_open_now_playing(station)
+    step("radio session wiring: now playing, background tick, events, stop", function()
+        -- A radio of its own, not the shared one the real plugin instances use.
+        local Radio = require("playback.radio")
+        local radio = Radio.new{ config = config }
+        radio._new_player = function()
+            return Player.new{ backend_instance = NullBackend.new{ scripted = { { state = "playing" } } } }
         end
-        plugin:stop()
-        assert(plugin.now_playing == nil and plugin._background == nil)
-        assert(not plugin:_is_playing())
+        radio:get_player()
+        assert(radio.session:play(station:to_item()))
+        radio:ensure_background()
+        assert(radio._background, "no background tick scheduled")
+        radio:open_now_playing(station)
+        assert(radio.now_playing and radio.now_playing.dialog, "now playing not open")
+        assert(radio:is_playing())
+        for _, event in ipairs({ "gave_up", "failed", "slept" }) do
+            radio:_on_session_event(event, { attempts = 6, error = "smoke" })
+            assert(radio.now_playing == nil, event .. " left now playing open")
+            radio:open_now_playing(station)
+        end
+        radio:stop()
+        assert(radio.now_playing == nil and radio._background == nil)
+        assert(not radio:is_playing())
 
         -- A stream that turned out to be AAC: explained, and remembered.
-        plugin.current_station = station
-        plugin:_on_session_event("failed", {
+        radio.current_station = station
+        radio:_on_session_event("failed", {
             error = "unsupported codec: aac", error_kind = "unsupported_codec", codec = "aac",
         })
-        assert(plugin.config:station_codec(station) == "aac", "codec not remembered")
+        assert(radio.config:station_codec(station) == "aac", "codec not remembered")
+    end)
+
+    step("two plugin instances share one radio", function()
+        local ShoutKit = require("main")
+        local ui = { menu = { registerToMainMenu = function() end } }
+        local first, second = ShoutKit:new{ ui = ui }, ShoutKit:new{ ui = ui }
+        assert(first.radio and first.radio == second.radio, "each instance built its own radio")
+        assert(first.radio == require("playback.radio").shared())
     end)
 
     -- The paths that only exist on device: KOReader's own luasocket/luasec

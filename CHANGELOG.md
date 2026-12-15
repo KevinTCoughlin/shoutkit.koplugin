@@ -68,6 +68,20 @@
   having played instead of being retried as a dropped stream.
 
 ### Fixed
+- Opening a book no longer stops the radio. KOReader builds a new plugin
+  instance for every screen, and the plugin's player belonged to the file
+  manager's instance, which stopped it on `CloseWidget` as the book opened;
+  the reader's own *Radio* menu then showed *Now playing* greyed out.
+  Playback, the background tick, the sleep timer, reconnects, settings and
+  vote cooldowns now belong to one object per KOReader process
+  (`playback/radio.lua`), shared by the file manager's and the reader's
+  instances, so there is one player and one background tick however many
+  screens come and go. It stops on `Exit`, `Restart`, `PowerOff` and `Reboot`,
+  and on any `UIManager:quit()` (the file manager's own exit sends no event).
+  `just emulator-smoke` now plays a station across file manager, book, menu,
+  book-to-book and suspend/resume switches, lets the sleep timer and a
+  reconnect run in the reader, and checks that the backend is gone after both
+  ways of quitting.
 - A station URL can no longer run shell commands through the GStreamer control
   script, which pasted it unquoted into the `sh -c` line that starts the fetch
   and the pipeline (`http://x/;touch /tmp/f` ran `touch`).

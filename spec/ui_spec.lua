@@ -19,16 +19,31 @@ local STUBBED = {
     "ui/widget/inputdialog", "ui/widget/menu", "ui/network/manager", "ui/trapper", "gettext",
     "device", "logger", "ui/widget/container/widgetcontainer",
 }
-local UNDER_TEST = { "ui/nowplaying", "ui/browse", "ui/mtkwarning", "main" }
+local UNDER_TEST = { "ui/nowplaying", "ui/browse", "ui/mtkwarning", "playback.radio", "main" }
 
 -- Records everything shown, closed and scheduled.
-local UI = { shown = {}, closed = 0, scheduled = {} }
+local UI = { shown = {}, closed = 0, scheduled = {}, quits = 0 }
 function UI:show(widget) self.shown[#self.shown + 1] = widget end
 function UI:close() self.closed = self.closed + 1 end
 function UI:scheduleIn(seconds, fn) self.scheduled[#self.scheduled + 1] = { seconds = seconds, fn = fn } end
-function UI:unschedule() end
+function UI:nextTick(fn) return self:scheduleIn(0, fn) end
+function UI:unschedule(fn)
+    for i = #self.scheduled, 1, -1 do
+        if self.scheduled[i].fn == fn then table.remove(self.scheduled, i) end
+    end
+end
+-- KOReader's quit; the radio wraps it once per process.
+function UI:quit() self.quits = self.quits + 1 end
 function UI:reset()
     self.shown, self.closed, self.scheduled = {}, 0, {}
+end
+--- How many scheduled tasks are this function.
+function UI:count(fn)
+    local count = 0
+    for _, task in ipairs(self.scheduled) do
+        if fn and task.fn == fn then count = count + 1 end
+    end
+    return count
 end
 --- The last widget shown, or the last one built by `kind`.
 function UI:last(kind)
@@ -339,28 +354,69 @@ describe("The MediaTek Bluetooth warning", function()
     end)
 end)
 
-describe("The plugin's wiring", function()
-    local ShoutKit = require("main")
+local Radio = require("playback.radio")
+local ShoutKit = require("main")
 
-    local function plugin()
-        local p = ShoutKit:new{ ui = { menu = { registerToMainMenu = function() end } } }
-        -- Never the real directory.
-        p.directory = { click = function() return nil end, transport = {} }
-        p.player = Player.new{ backend_instance = NullBackend.new{ scripted = { { state = "playing" } } } }
-        p.session = Session.new{
-            player = p.player,
-            on_event = function(name, detail) p:_on_session_event(name, detail) end,
-        }
-        return p
+--- A fresh process-wide radio, playing through a scripted backend on a fake
+-- clock. `radio.built` counts the players it has made.
+local function fresh_radio(clock)
+    clock = clock or { now = 1000 }
+    Radio._reset_shared()
+    local radio = Radio.shared()
+    -- Never the real directory.
+    radio.directory = { click = function() return nil end, transport = {} }
+    radio.config = Config.new()
+    radio.built = 0
+    radio._new_player = function()
+        radio.built = radio.built + 1
+        return Player.new{ backend_instance = NullBackend.new{ scripted = { { state = "playing" } } } }
     end
+    -- get_player builds the session on os.time; swap in the fake clock.
+    radio:get_player()
+    radio.session = Session.new{
+        player = radio.player,
+        clock = function() return clock.now end,
+        on_event = function(name, detail) radio:_on_session_event(name, detail) end,
+    }
+    return radio
+end
 
+--- A plugin instance, as KOReader builds one per screen.
+local function instance(screen)
+    return ShoutKit:new{ ui = { name = screen, menu = { registerToMainMenu = function() end } } }
+end
+
+local function entry(p, text)
+    local items = {}
+    p:addToMainMenu(items)
+    for _, e in ipairs(items.shoutkit.sub_item_table) do
+        if e.text == text then return e end
+    end
+end
+
+--- Runs the radio's background tick once, advancing the fake clock by the
+-- delay it asked for. False when none was scheduled.
+local function background(radio, clock)
+    for i, task in ipairs(UI.scheduled) do
+        if task.fn == radio._background then
+            table.remove(UI.scheduled, i)
+            clock.now = clock.now + task.seconds
+            task.fn()
+            return true
+        end
+    end
+    return false
+end
+
+describe("The plugin's wiring", function()
     it("explains a stream that turned out to be AAC and remembers it", function()
         UI:reset()
-        local p = plugin()
-        p.player.backend.codecs = { mp3 = true }
+        local radio = fresh_radio()
+        local p = instance("filemanager")
+        radio.player.backend.codecs = { mp3 = true }
         local liar = station("liar", "MP3")
-        p.current_station = liar
-        p:_on_session_event("failed", { error = "unsupported codec: aac",
+        radio.current_station = liar
+        radio:_on_session_event("failed", { error = "unsupported codec: aac",
             error_kind = "unsupported_codec", codec = "aac" })
         local text = UI:last("InfoMessage").text
         assert_.contains(text, "Station liar sends AAC audio")
@@ -371,41 +427,37 @@ describe("The plugin's wiring", function()
 
     it("asks once before the first station on an MTK Kobo, then plays", function()
         UI:reset()
-        local p = plugin()
-        p.player.backend_module = { is_mtk_kobo = function() return true end }
+        local radio = fresh_radio()
+        radio.player.backend_module = { is_mtk_kobo = function() return true end }
         local s = station("first", "MP3")
-        p:play(s)
+        radio:play(s)
         local confirm = UI:last("ConfirmBox")
         assert_.truthy(confirm, "no warning on MTK")
-        assert_.falsy(p:_is_playing())
+        assert_.falsy(radio:is_playing())
         confirm.ok_callback()
-        assert_.truthy(p:_is_playing())
-        assert_.equal(false, p.config:get(MtkWarning.SETTING))
-        p:stop()
+        assert_.truthy(radio:is_playing())
+        assert_.equal(false, radio.config:get(MtkWarning.SETTING))
+        radio:stop()
         UI:reset()
-        p:play(s)
+        radio:play(s)
         assert_.falsy(UI:last("ConfirmBox"), "warned twice")
-        assert_.truthy(p:_is_playing())
-        p:stop()
+        assert_.truthy(radio:is_playing())
+        radio:stop()
     end)
 
     it("does not warn anywhere else", function()
         UI:reset()
-        local p = plugin()
-        p:play(station("x", "MP3"))
+        local radio = fresh_radio()
+        radio:play(station("x", "MP3"))
         assert_.falsy(UI:last("ConfirmBox"))
-        assert_.truthy(p:_is_playing())
-        p:stop()
+        assert_.truthy(radio:is_playing())
+        radio:stop()
     end)
 
     it("offers both settings", function()
-        local p = plugin()
-        local items = {}
-        p:addToMainMenu(items)
-        local settings
-        for _, entry in ipairs(items.shoutkit.sub_item_table) do
-            if entry.text == "Settings" then settings = entry end
-        end
+        fresh_radio()
+        local p = instance("filemanager")
+        local settings = entry(p, "Settings")
         assert_.truthy(settings, "no Settings submenu")
         local show_all, warn = settings.sub_item_table[1], settings.sub_item_table[2]
         assert_.falsy(show_all.checked_func())
@@ -416,6 +468,173 @@ describe("The plugin's wiring", function()
         assert_.falsy(warn.checked_func())
         warn.callback()
         assert_.truthy(warn.checked_func())
+    end)
+end)
+
+describe("Playback across the file manager and the reader", function()
+    --- KOReader's switch, as the plugin sees it: the old screen's instance
+    -- gets CloseWidget, and a new instance is built for the next screen.
+    local function switch(from, to_screen)
+        if from.onCloseWidget then from:onCloseWidget() end
+        return instance(to_screen)
+    end
+
+    it("gives every screen's instance the same radio, settings and votes", function()
+        local radio = fresh_radio({ now = 0 })
+        local fm, reader = instance("filemanager"), instance("reader")
+        assert_.equal(radio, fm.radio)
+        assert_.equal(radio, reader.radio)
+        assert_.equal(fm.config, reader.config)
+    end)
+
+    it("keeps playing when the file manager closes for a book", function()
+        UI:reset()
+        local clock = { now = 1000 }
+        local radio = fresh_radio(clock)
+        local fm = instance("filemanager")
+        radio:play(station("a", "MP3"))
+        assert_.truthy(radio:is_playing())
+        local reader = switch(fm, "reader")
+        assert_.truthy(radio:is_playing(), "opening a book stopped the radio")
+        assert_.truthy(radio.player.backend:is_running(), "opening a book stopped the backend")
+        assert_.truthy(entry(reader, "Now playing").enabled_func(), "Now playing is disabled in the reader")
+        assert_.truthy(entry(reader, "Stop playback").enabled_func())
+        -- And back again.
+        local fm2 = switch(reader, "filemanager")
+        assert_.truthy(radio:is_playing(), "going back to the file manager stopped the radio")
+        assert_.truthy(entry(fm2, "Now playing").enabled_func())
+        radio:stop()
+    end)
+
+    it("builds one player and keeps one background tick, however many screens come and go", function()
+        UI:reset()
+        local clock = { now = 1000 }
+        local radio = fresh_radio(clock)
+        local current = instance("filemanager")
+        radio:play(station("a", "MP3"))
+        for i = 1, 6 do
+            current = switch(current, i % 2 == 1 and "reader" or "filemanager")
+            -- Each screen can start a station of its own; still one of each.
+            current.radio:play(station("s" .. i, "MP3"))
+            current.radio:ensure_background()
+            assert_.equal(1, UI:count(radio._background), "background ticks after switch " .. i)
+        end
+        assert_.equal(1, radio.built, "built a player per screen")
+        radio:stop()
+        assert_.equal(0, UI:count(radio._background), "a tick outlived Stop")
+    end)
+
+    it("opens Now playing from the reader's menu for what the file manager started", function()
+        UI:reset()
+        local radio = fresh_radio({ now = 1000 })
+        local fm = instance("filemanager")
+        radio:play(station("np", "MP3"))
+        radio.now_playing:close()
+        local reader = switch(fm, "reader")
+        entry(reader, "Now playing").callback()
+        assert_.truthy(radio.now_playing and radio.now_playing.dialog, "Now playing did not open")
+        assert_.contains(UI:last("ButtonDialog").title, "Station np")
+        entry(reader, "Stop playback").callback()
+        assert_.falsy(radio:is_playing())
+        assert_.falsy(radio.now_playing, "Stop left Now playing open")
+    end)
+
+    it("runs the sleep timer to the end after a switch, from the background tick", function()
+        UI:reset()
+        local clock = { now = 1000 }
+        local radio = fresh_radio(clock)
+        local fm = instance("filemanager")
+        radio:play(station("zz", "MP3"))
+        radio.now_playing:close()
+        radio.session:set_sleep(15)
+        switch(fm, "reader")
+        assert_.equal(15, radio.session:sleep_minutes())
+        local ticks = 0
+        while radio:is_playing() and ticks < 1000 do
+            assert_.truthy(background(radio, clock), "no background tick while the timer runs")
+            ticks = ticks + 1
+        end
+        assert_.falsy(radio:is_playing(), "the sleep timer never fired")
+        assert_.contains(UI:last("InfoMessage").text, "Sleep timer")
+        assert_.equal(0, UI:count(radio._background))
+    end)
+
+    it("reconnects a dropped stream after a switch, from the background tick", function()
+        UI:reset()
+        local clock = { now = 1000 }
+        local radio = fresh_radio(clock)
+        local fm = instance("filemanager")
+        radio:play(station("drop", "MP3"))
+        radio.now_playing:close()
+        radio.session:tick()
+        local events = {}
+        local on_event = radio.session.on_event
+        radio.session.on_event = function(name, detail)
+            events[#events + 1] = name
+            return on_event(name, detail)
+        end
+        local backend = radio.player.backend
+        backend.scripted = { { state = "error", error = "dropped" } }
+        local play = backend.play
+        backend.play = function(self, item, opts)
+            self.scripted = { { state = "playing" } }
+            return play(self, item, opts)
+        end
+        switch(fm, "reader")
+        for _ = 1, 10 do
+            if events[#events] == "reconnected" then break end
+            assert_.truthy(background(radio, clock), "no background tick while reconnecting")
+        end
+        assert_.equal("reconnected", events[#events], "never reconnected: " .. table.concat(events, ","))
+        assert_.truthy(radio:is_playing())
+        assert_.equal(1, UI:count(radio._background))
+        radio:stop()
+    end)
+
+    for _, event in ipairs({ "onExit", "onRestart", "onPowerOff", "onReboot" }) do
+        it("stops on " .. event:sub(3) .. ", from whichever screen is up", function()
+            UI:reset()
+            local radio = fresh_radio({ now = 1000 })
+            local reader = switch(instance("filemanager"), "reader")
+            radio:play(station("bye", "MP3"))
+            radio.session:set_sleep(30)
+            reader[event](reader)
+            assert_.falsy(radio:is_playing())
+            assert_.falsy(radio.player.backend:is_running(), "backend left running")
+            assert_.falsy(radio.now_playing, "Now playing left open")
+            assert_.equal(0, UI:count(radio._background))
+        end)
+    end
+
+    it("stops when KOReader quits with no event at all", function()
+        UI:reset()
+        local radio = fresh_radio({ now = 1000 })
+        instance("filemanager")
+        radio:play(station("quit", "MP3"))
+        local quits = UI.quits
+        UI:quit()
+        assert_.falsy(radio:is_playing(), "still playing after quit")
+        assert_.falsy(radio.player.backend:is_running())
+        assert_.equal(quits + 1, UI.quits, "KOReader's own quit was not called")
+    end)
+
+    it("wraps quit once, however many radios and instances there are", function()
+        fresh_radio({ now = 0 })
+        local wrapped = UI.quit
+        Radio._hook_quit()
+        fresh_radio({ now = 0 })
+        instance("filemanager")
+        instance("reader")
+        assert_.equal(wrapped, UI.quit)
+    end)
+
+    it("still quits when stopping fails", function()
+        local radio = fresh_radio({ now = 1000 })
+        radio.stop = function() error("backend wedged") end
+        local quits = UI.quits
+        UI:quit()
+        assert_.equal(quits + 1, UI.quits)
+        radio.stop = nil
     end)
 end)
 
