@@ -67,6 +67,13 @@
   and null declare it. A live stream always plays at 1×, so the radio offers
   no speed control on any backend; specs and the session fuzz target hold it
   to that. `docs/PROTOCOL.md` and `docs/BACKENDS.md` describe it.
+- `koaudio` request headers, upstreamed from podcast.koplugin #19:
+  `item.headers` and `capabilities.headers`, for a server that wants a
+  sign-in. mpv reads them as `http-header-fields` from a 0600 `--include` file
+  (`Util.write_private`) that is deleted once mpv reports in, when it exits, at
+  stop and on a failed start, so a header value is never on mpv's command line
+  or in `ps`. A header that could break out of the option is refused. The
+  radio sends none; podcast.koplugin uses it for Audiobookshelf.
 
 ### Changed
 - The GStreamer backend reports `playing` only once the first bytes of a stream
@@ -75,6 +82,11 @@
   having played instead of being retried as a dropped stream.
 
 ### Fixed
+- The players' status, command and log files went to the working directory
+  whenever `SHOUTKIT_RUNTIME_DIR` was unset: `Util.runtime_dir` walked a list
+  of `os.getenv` results with `ipairs`, which stops at the first nil. It now
+  takes `SHOUTKIT_RUNTIME_DIR`, `XDG_RUNTIME_DIR`, `TMPDIR`, then `/tmp`. From
+  podcast.koplugin #19.
 - Opening a book no longer stops the radio. KOReader builds a new plugin
   instance for every screen, and the plugin's player belonged to the file
   manager's instance, which stopped it on `CloseWidget` as the book opened;

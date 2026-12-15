@@ -96,6 +96,35 @@ Rules:
   The rate an item starts at is a startup argument (mpv's `--speed`), not a
   command sent once it is running, so the first second is not at 1×.
 
+## Request headers — `<base>.headers.conf`
+
+Not part of the running protocol: headers are fixed for the life of the item,
+so they go to the player when it starts. The rule for every spawning backend
+is that **a header value never appears in the player's arguments**, since any
+user can read those with `ps` or `/proc/<pid>/cmdline`, and a header usually
+carries a sign-in.
+
+The mpv backend (with `capabilities.headers`, see `docs/BACKENDS.md`) writes:
+
+```
+http-header-fields=%42%Authorization: Bearer eyJhbGciOiJIUzI1NiJ9
+```
+
+- One `name: value` per header, sorted, joined with `,`, as a single mpv
+  option. `%N%` before the value tells mpv the next N bytes are the value
+  verbatim, so nothing in it is read as config syntax. A name that is not an
+  HTTP token, or a value with a control character or a comma, is refused
+  before anything is written.
+- The file is created empty under `umask 077` and only then filled
+  (`Util.write_private`), so it is mode 0600 for its whole life.
+- mpv gets only its path, `--include=<base>.headers.conf`.
+- It is deleted at the first status file: mpv reads its options before it
+  loads the control script, so by the time a status exists the file has done
+  its job. It is also deleted when the player exits before that, at `stop()`,
+  and when the start fails.
+- Nothing else carries the value: not the status file, the command file or
+  the log.
+
 ## What a new backend must implement
 
 Only these two files, plus exiting when told to. Everything above — the state

@@ -25,6 +25,8 @@ local specs = {
     "radiobrowser_spec",
     "config_spec",
     "player_spec",
+    "util_spec",
+    "mpv_headers_spec",
     "gstreamer_spec",
     "session_spec",
     "codecs_spec",
