@@ -72,6 +72,13 @@ GstBackend.capabilities = {
     metadata = false, -- no ICY source element exists on these devices
 }
 
+--- What the decode chain plays. `mpg123audiodec` is the only audio decoder on
+-- an MTK Kobo (docs/probe-clara-colour-1.txt: no faad, no avdec_aac), and the
+-- chain names it explicitly, so this is MP3 -- MPEG audio layers I-III -- on
+-- every platform, Kindle included, until the chain grows an AAC branch.
+-- The plugin filters the station list on this; see koaudio/codecs.lua.
+GstBackend.codecs = { mp3 = true }
+
 --- Elements without which nothing can play. Deliberately not `decodebin`: an
 -- explicit chain fails loudly on a format it cannot handle, where decodebin
 -- would negotiate its way to silence.
@@ -101,6 +108,13 @@ local function is_mtk()
     if not ok or not device or not device.isMTK then return false end
     local called_ok, value = pcall(device.isMTK, device)
     return called_ok and value or false
+end
+
+--- True on an MTK Kobo, where this backend outputs through MediaTek's
+-- Bluetooth stack -- and where the plugin owes the user the warning about that
+-- stack's driver (see the MTK warning in docs/BACKENDS.md). Cheap: no probing.
+function GstBackend.is_mtk_kobo()
+    return platform() == "kobo" and is_mtk()
 end
 
 --- Which elements `gst-inspect-1.0` can see, as a set. One call, not one per

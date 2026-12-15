@@ -12,6 +12,7 @@ is the minimal complete example; `mpv.lua` is the reference one.
 ```lua
 Backend.name               -- string
 Backend.capabilities       -- { pause =, seek =, volume =, metadata = } booleans
+Backend.codecs             -- optional set, e.g. { mp3 = true }; nil = plays anything
 Backend.is_available()     -- -> true | false, reason        (no instance needed)
 Backend.new(opts)          -- -> instance
 
@@ -23,6 +24,12 @@ instance:set_volume(0..100)
 instance:poll()            -- -> status table | nil. MUST NOT BLOCK.
 instance:is_running()      -- -> boolean
 ```
+
+`codecs` uses the names in `koaudio/codecs.lua` (`mp3`, `aac`, `ogg`, `opus`,
+`flac`, `wma`). Today: GStreamer declares `{ mp3 }`, Android `{ mp3, aac, ogg,
+opus, flac }`, and mpv, ALSA and null declare none. The plugin hides stations
+in other codecs from directory lists and greys them in favourites and recently
+played; see "Codecs" below.
 
 Two hard rules:
 
@@ -38,15 +45,71 @@ Two hard rules:
 |---|---|---|---|
 | `mpv` | desktop, KOReader emulator | **working** | mpv process + embedded Lua control script |
 | `android` | Android e-ink (Boox, …) | stub | `android.media.MediaPlayer` via JNI |
-| `gstreamer` | Kindle | **written, untested on hardware** | `gst_control.sh` + `alsasink` |
+| `gstreamer` | Kindle | **written, untested on hardware**; MP3 only | `gst_control.sh` + `alsasink` |
 | `alsa` | Kobo (i.MX6), PocketBook | stub | ALSA, + BlueALSA for A2DP, + a decoder |
-| `gstreamer` | Kobo (MTK) | **written, blocked on A2DP** | `gst_control.sh` + `mtkbtmwrpcaudiosink` |
+| `gstreamer` | Kobo (MTK) | **written, blocked on A2DP**; MP3 only | `gst_control.sh` + `mtkbtmwrpcaudiosink` |
 | `null` | anywhere | working | reports everything, plays nothing (tests) |
 
 Probe order is `android → gstreamer → alsa → mpv`, set in `koaudio/detect.lua`.
 `KOAUDIO_BACKEND=<name>` forces one and skips probing; `KOAUDIO_PLATFORM=<name>`
 overrides platform detection. Both are how you test a backend you do not have
 hardware for.
+
+## Codecs
+
+The directory's `codec` field is volunteer data. It is usually right, sometimes
+missing (`""`, `UNKNOWN`), and sometimes wrong: a station listed as MP3 that
+sends AAC. So the filter and the backend split the job:
+
+* **Lists** (`directory/playable.lua`) hide a station only when its codec is one
+  `koaudio/codecs.lua` recognises and the backend's set lacks. A missing or
+  unrecognised codec is "unknown" and shown, because hiding on a guess would
+  lose playable stations. *Radio → Settings → Show stations this device can't
+  play* turns hiding off; the stations are then listed greyed out. A greyed
+  station asks before playing ("Try anyway?"), since its label may be the
+  wrong part.
+* **The stream** is checked when it starts. `mpegaudioparse` fed AAC does not
+  fail: it skips what it cannot parse, the pipeline sits in PLAYING, and there
+  is no sound and no error. So `gst_control.sh` sits a sniffer between the
+  fetcher and `gst-launch`: it reads the first 16 KB, names the codec with
+  `gst_sniff.awk` (two consistent MPEG frame headers make MP3; three ADTS
+  headers, ADIF or an MP4 `ftyp` make AAC; also Ogg, FLAC and HLS manifests),
+  and for anything the chain cannot decode passes nothing on and writes
+  `error_kind=unsupported_codec`, `codec=` and `fatal=1` to the status file. A
+  file is checked the same way before its pipeline starts. The session reports
+  a fatal error once instead of reconnecting six times, and the plugin tells
+  the user what the station actually sends and stores that, so the lists judge
+  the station by it from then on.
+
+The sniffer also makes `playing` mean something: the control script used to
+claim it a quarter-second after spawning, whatever arrived. Now it waits for the
+sniffer's verdict, so a station that accepts the connection and sends nothing
+stays `buffering` and is reported as never having played, rather than being
+retried as a drop. If `od` or `awk` is missing the verdict is `unknown` and the
+bytes go through as before; whether busybox on the device has both is one of
+the open device checks in the roadmap.
+
+## A backend with no live volume and no track metadata
+
+GStreamer is that backend, and not by choice: `gst-launch-1.0` has no control
+channel, so volume is baked into the pipeline when it starts, and no device it
+runs on has an ICY-capable source element. The now-playing screen used to assume
+both. What it does instead (`ui/nowplaying.lua`):
+
+* **Volume.** No −/+ buttons. They could only record a level for the *next*
+  pipeline, which reads as broken. One disabled row says *Volume: use your
+  speaker or headphones*; on MTK Kobo the A2DP volume is on the speaker anyway.
+  The sleep timer does not fade on such a backend and its chooser says so.
+* **Track info.** The station name, then *No track info* while playing --
+  never a blank line, and never a title left from something else. Paused and
+  connecting say so as before.
+* **Repaints and wake-ups.** The screen already repainted only when its text
+  changed. With no metadata, once the stream is playing steadily the only thing
+  that can change is the sleep timer's minute, so the poll drops from once a
+  second to once every five seconds, or to the next minute boundary when that
+  is sooner. Connecting and reconnecting still poll every second. The screen
+  also no longer repaints one second after opening: it remembers the text it
+  opened with.
 
 ## Why the remaining three are in this order of difficulty
 
@@ -133,10 +196,35 @@ confirming on hardware once there is sound at all:
 
   * **A2DP idles out in one to two seconds.** Between items, silence must keep
     flowing through a persistent pipeline, or the link drops and the next track
-    loses its first second.
+    loses its first second. *Not implemented; see "Keepalive silence" below.*
   * **Returning to Nickel after using Bluetooth can panic the kernel** and
     reboot the device. That is a MediaTek driver bug, not something a plugin can
     fix, and it belongs in a warning the first time a user enables audio.
+    *Done* (`ui/mtkwarning.lua`): before the first station plays on an MTK Kobo
+    the plugin says what can happen, once, and *Radio → Settings* can show it
+    again. Nothing here says how to avoid the bug, so the warning claims no
+    workaround and the plugin automates none; playback already stops when
+    KOReader tears the plugin down. Whether stopping first actually helps is a
+    device question.
+
+**Keepalive silence: tried off-device, not built.** The device has the
+elements for an in-pipeline approach (`audiotestsrc`, `liveadder` and
+`audiomixer` are all in `probe-clara-colour-2.txt`): mix a live silence source
+with the stream branch, so the sink never starves between items. Against
+GStreamer 1.28, with `level` on the mixer's output, that pipeline produced
+silence and nothing else. The stream branch is timestamped from zero by
+`mpegaudioparse`, so its buffers reach the live mixer behind its running time
+and are dropped as late -- from the first item, not only after a gap.
+
+What would work is a single `gst-launch` reading `fdsrc` from a FIFO that is
+fed the item's bytes and, between items, silent MP3 frames. That needs the
+control script to outlive an item (today every play spawns a fresh one, and a
+reconnect stops the player first), a silent-MP3 asset, and a much shorter
+`queue2` -- otherwise a station change waits behind up to ten seconds of queued
+silence, and the short queue then costs the buffering Wi-Fi needs. All of that
+can be built and smoke-tested off-device, but the one thing it is for, A2DP
+staying up, can only be seen on the device. It stays open until there is sound
+on the device to measure against.
 
 *i.MX6 Kobos* (Libra 2, Sage, Clara 2E, Elipsa) run standard BlueZ and have no
 media framework at all: ALSA and nothing else. ALSA takes PCM only, so streaming

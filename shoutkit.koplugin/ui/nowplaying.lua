@@ -15,9 +15,23 @@ It drives a playback Session rather than the bare Player, so reconnects and
 the sleep timer advance while it is up. Nothing on screen counts seconds: the
 sleep timer shows whole minutes and a reconnect shows its attempt number, so
 the text -- and with it the screen -- changes at most once a minute.
+
+**A backend that cannot change volume live and reports no track metadata**
+(GStreamer: `gst-launch` has no control channel, and no device it runs on has
+an ICY source element) gets a screen that says so instead of pretending:
+
+  * no Volume −/+ buttons, which would do nothing until the next station;
+    one disabled row says the volume is on the speaker instead;
+  * the station name and "No track info", never a blank line where a title
+    would go and never a title left over from something else;
+  * once the stream is playing steadily there is nothing on screen that can
+    change except the sleep timer's minutes, so the poll slows from once a
+    second to once every few seconds (or the next minute boundary, whichever
+    is sooner). The repaint was already change-only; this is the wake-ups.
 ]]
 
 local ButtonDialog = require("ui/widget/buttondialog")
+local Codecs = require("koaudio.codecs")
 local SleepTimer = require("playback.sleeptimer")
 local UIManager = require("ui/uimanager")
 local _ = require("gettext")
@@ -28,6 +42,11 @@ NowPlaying.__index = NowPlaying
 --- How often to ask the backend for a status snapshot while visible.
 -- One second matches what the backends write; anything faster only burns CPU.
 local POLL_INTERVAL = 1
+--- How often once a stream with no metadata is playing steadily: nothing it
+-- reports can change the screen, so polling every second buys nothing.
+local QUIET_POLL_INTERVAL = 5
+NowPlaying.POLL_INTERVAL = POLL_INTERVAL
+NowPlaying.QUIET_POLL_INTERVAL = QUIET_POLL_INTERVAL
 
 function NowPlaying.new(opts)
     return setmetatable({
@@ -64,11 +83,16 @@ function NowPlaying:_status_text()
             lines[#lines + 1] = title
         elseif state == "paused" then
             lines[#lines + 1] = _("Paused")
+        elseif state == "playing" and not player:capabilities().metadata then
+            -- Said once, and never replaced: this backend has no way to learn
+            -- the track, so there is nothing to wait for.
+            lines[#lines + 1] = _("No track info")
         end
     end
 
     local codec = player.status.codec
     if codec and codec ~= "" then
+        codec = Codecs.label(codec) or codec
         local bitrate = tonumber(player.status.bitrate) or 0
         lines[#lines + 1] = bitrate > 0
             and string.format("%s · %d kbps", codec, bitrate)
@@ -136,6 +160,60 @@ function NowPlaying:_choose_sleep()
     UIManager:show(chooser)
 end
 
+--- Volume −/+ where the backend can change volume while playing; otherwise a
+-- single disabled row that says where the volume is. The buttons would record
+-- a level that only takes effect on the next station, which reads as broken.
+function NowPlaying:_volume_row()
+    local player = self.player
+    if not player:capabilities().volume then
+        return {
+            {
+                text = _("Volume: use your speaker or headphones"),
+                enabled = false,
+                callback = function() end,
+            },
+        }
+    end
+    return {
+        {
+            text = _("Volume −"),
+            callback = function()
+                self.config:set("volume", player:set_volume(player.volume - 10))
+                self:refresh()
+            end,
+        },
+        {
+            text = _("Volume +"),
+            callback = function()
+                self.config:set("volume", player:set_volume(player.volume + 10))
+                self:refresh()
+            end,
+        },
+    }
+end
+
+--- Seconds until the next poll. Once a second while anything on screen can
+-- change from one poll to the next -- connecting, reconnecting, a backend
+-- that reports track titles. Otherwise only the state and the sleep minutes
+-- can, so wait longer, but never past the session's own next deadline.
+function NowPlaying:_poll_interval()
+    local player = self.player
+    if player:capabilities().metadata then return POLL_INTERVAL end
+    if player.state ~= "playing" and player.state ~= "paused" then return POLL_INTERVAL end
+    if self.session:reconnect_status() then return POLL_INTERVAL end
+    local wake = self.session:next_wake()
+    local interval = QUIET_POLL_INTERVAL
+    if wake and wake < interval then interval = wake end
+    local minutes = self.session:sleep_minutes()
+    if minutes then
+        -- The minutes shown change on the minute; land just after it.
+        local remaining = self.session.sleep:remaining() or 0
+        local to_boundary = remaining - (minutes - 1) * 60
+        if to_boundary > 0 and to_boundary < interval then interval = to_boundary end
+    end
+    return math.max(POLL_INTERVAL, interval)
+end
+
 function NowPlaying:_buttons()
     local player = self.player
     local is_favourite = self.config:is_favourite(self.station)
@@ -164,22 +242,7 @@ function NowPlaying:_buttons()
                 end,
             },
         },
-        {
-            {
-                text = _("Volume −"),
-                callback = function()
-                    self.config:set("volume", player:set_volume(player.volume - 10))
-                    self:refresh()
-                end,
-            },
-            {
-                text = _("Volume +"),
-                callback = function()
-                    self.config:set("volume", player:set_volume(player.volume + 10))
-                    self:refresh()
-                end,
-            },
-        },
+        self:_volume_row(),
         {
             {
                 text = is_favourite and _("Remove favourite") or _("Add favourite"),
@@ -217,8 +280,11 @@ function NowPlaying:_buttons()
 end
 
 function NowPlaying:show()
+    -- Remembered, so the first poll does not repaint an unchanged screen: on
+    -- e-ink that second paint is a visible flash a second after opening.
+    self.last_text = self:_status_text()
     self.dialog = ButtonDialog:new{
-        title = self:_status_text(),
+        title = self.last_text,
         title_align = "center",
         buttons = self:_buttons(),
     }
@@ -260,7 +326,7 @@ function NowPlaying:_schedule_poll()
             return
         end
         self:refresh()
-        UIManager:scheduleIn(POLL_INTERVAL, self._poll)
+        UIManager:scheduleIn(self:_poll_interval(), self._poll)
     end
     UIManager:scheduleIn(POLL_INTERVAL, self._poll)
 end

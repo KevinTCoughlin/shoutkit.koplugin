@@ -137,8 +137,73 @@ start_player KOAUDIO_URL="http://127.0.0.1:8731/tone.mp3" KOAUDIO_KIND=stream \
              KOAUDIO_VOLUME=70 KOAUDIO_FETCH=wget
 if await_state playing; then ok "streams through wget | fdsrc"; else bad "stream never played"; fi
 check "0" "$(status_field elapsed)" "reports no position for a stream"
+check "mp3" "$(status_field codec)" "the sniffer names the codec it let through"
 send 1 stop
 wait "$CONTROL_PID" 2>/dev/null
+
+echo
+echo "== a station listed as MP3 that sends AAC =="
+# The case the sniffer exists for. Without it, mpegaudioparse skips the AAC
+# bytes it cannot parse, the pipeline sits in PLAYING, and the user hears
+# nothing and is told nothing. Needs an AAC encoder only to make the fixture.
+AAC="$WORK/tone.aac"
+for encoder in faac avenc_aac voaacenc fdkaacenc; do
+    gst-inspect-1.0 "$encoder" >/dev/null 2>&1 || continue
+    gst-launch-1.0 -q audiotestsrc num-buffers=$((DURATION * 43)) ! audioconvert \
+        ! "$encoder" ! aacparse ! "audio/mpeg,stream-format=adts" \
+        ! filesink location="$AAC" 2>/dev/null && break
+done
+if [ -s "$AAC" ]; then
+    start_player KOAUDIO_URL="http://127.0.0.1:8731/tone.aac" KOAUDIO_KIND=stream \
+                 KOAUDIO_FETCH=wget
+    if await_state error 10; then ok "an AAC stream is refused"; else bad "an AAC stream was not refused (state $(status_field state))"; fi
+    check "unsupported_codec" "$(status_field error_kind)" "and says the codec is why"
+    check "aac" "$(status_field codec)" "and names it"
+    check "1" "$(status_field fatal)" "and marks it not worth retrying"
+    wait "$CONTROL_PID" 2>/dev/null
+    # By process name: a pattern over full command lines also matches
+    # whatever shell happens to be running this script.
+    if pgrep -x gst-launch-1.0 >/dev/null 2>&1; then
+        bad "the refused stream left a pipeline running"
+    else
+        ok "and leaves no pipeline behind"
+    fi
+
+    start_player KOAUDIO_URL="$AAC" KOAUDIO_KIND=file
+    if await_state error 5; then ok "an AAC file is refused before a pipeline starts"; else bad "an AAC file was not refused"; fi
+    check "aac" "$(status_field codec)" "and named"
+    wait "$CONTROL_PID" 2>/dev/null
+else
+    echo "  skip — no AAC encoder element to make the fixture with"
+fi
+
+echo
+echo "== a station URL that tries to run a command =="
+# Station URLs are free text from a public directory, and the control script
+# builds `sh -c` strings from them.
+rm -f "$WORK/pwned"
+start_player KOAUDIO_URL="http://127.0.0.1:8731/tone.mp3;touch $WORK/pwned" \
+             KOAUDIO_KIND=stream KOAUDIO_FETCH=wget
+sleep 2
+send 1 stop
+wait "$CONTROL_PID" 2>/dev/null
+if [ -e "$WORK/pwned" ]; then bad "the URL ran a command"; else ok "the URL stays one argument"; fi
+
+echo
+echo "== a server that accepts and sends nothing =="
+# Playing means bytes arrived and were judged decodable, not that a process
+# started. A dead station must not claim to be playing.
+python3 -c 'import socket,time
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 8732)); s.listen(1); c,_=s.accept(); time.sleep(30)' &
+SILENT_PID=$!
+sleep 0.5
+start_player KOAUDIO_URL="http://127.0.0.1:8732/" KOAUDIO_KIND=stream KOAUDIO_FETCH=wget
+sleep 3
+check "buffering" "$(status_field state)" "stays buffering with nothing received"
+send 1 stop
+wait "$CONTROL_PID" 2>/dev/null
+kill "$SILENT_PID" 2>/dev/null
 kill "$HTTP_PID" 2>/dev/null
 
 echo

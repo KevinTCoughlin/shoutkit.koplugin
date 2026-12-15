@@ -23,7 +23,8 @@ Events, as `on_event(name, detail)`:
   "reconnecting"  { attempt =, max =, delay =, error = }  a retry is scheduled
   "reconnected"   { attempt = }                           a retry is playing
   "gave_up"       { attempts =, error = }                 stopped for good
-  "failed"        { error = }                             never played at all
+  "failed"        { error = [, error_kind =, codec =] }   never played, or
+                                                          cannot ever play
   "slept"         {}                                      the timer ran out
 ]]
 
@@ -240,13 +241,22 @@ function Session:tick()
     end
 
     if state == "error" or state == "stopped" then
-        local err = self.player.status and self.player.status.error or "stream ended"
+        local status = self.player.status or {}
+        local err = status.error or "stream ended"
         local is_stream = (self.item.kind or "stream") == "stream"
-        if not self.played or not is_stream then
+        -- A backend that says retrying is pointless (an unsupported codec:
+        -- the same URL sends the same bytes) is believed, whether or not
+        -- the stream got as far as playing.
+        local fatal = state == "error" and (status.fatal == "1" or status.fatal == true)
+        if fatal or not self.played or not is_stream then
             -- Never played, or a file that ended: nothing to reconnect to.
             self:_end()
             if state == "error" then
-                self:_emit("failed", { error = err })
+                self:_emit("failed", {
+                    error = err,
+                    error_kind = type(status.error_kind) == "string" and status.error_kind or nil,
+                    codec = type(status.codec) == "string" and status.codec ~= "" and status.codec or nil,
+                })
                 return "failed"
             end
             return nil

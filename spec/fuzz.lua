@@ -10,6 +10,12 @@ itself, or that run as a state machine over time.
               timer promises
   vote        mangled vote replies and HTTP statuses through the directory
               client and the vote wording
+  codec       codec strings from the directory, MIME types and decoder names
+              through koaudio/codecs.lua, the list filter and the saved
+              codec notes
+  sniff       byte streams -- real MPEG and ADTS frames, junk, truncations,
+              magic numbers -- through the GStreamer backend's awk sniffer,
+              many cases per awk process
 
 Every case is a pure function of (target, seed, index), so a failure prints
 the exact command that replays it. A short fixed slice runs in `just test`
@@ -19,7 +25,10 @@ the exact command that replays it. A short fixed slice runs in `just test`
 ]]
 
 local Backoff = require("playback.backoff")
+local Codecs = require("koaudio.codecs")
 local Config = require("config")
+local Frames = require("audio_frames")
+local Playable = require("directory.playable")
 local Player = require("koaudio.player")
 local RadioBrowser = require("directory.radiobrowser")
 local Session = require("playback.session")
@@ -43,6 +52,11 @@ local function rng(seed)
     function r.int(lo, hi) return lo + math.floor(r.next() * (hi - lo + 1)) end
     function r.pick(list) return list[r.int(1, #list)] end
     function r.chance(p) return r.next() < p end
+    -- Neighbouring seeds start xorshift in neighbouring states, and its first
+    -- few outputs barely move: without this, the first draw of cases 1-2048
+    -- was the same number, so a slice of 1500 only ever took one branch of
+    -- whatever a target decided first. A few discarded rounds spread them.
+    for _ = 1, 8 do r.next() end
     return r
 end
 Fuzz.rng = rng
@@ -419,14 +433,220 @@ function targets.vote(r)
     end
 end
 
-Fuzz.TARGETS = { "persisted", "session", "vote" }
+local CODEC_STRINGS = {
+    "MP3", "mp3", "AAC", "AAC+", "aacp", "HE-AAC", "OGG", "OPUS", "FLAC", "WMA", "UNKNOWN",
+    "", " ", "MP3,H.264", "AAC+,H.264", "H.264", "h264,aac", "audio/mpeg", "audio/aacp",
+    "audio/x-m4a", "audio/mpeg; charset=x", "mp3float", "vorbis", "MPEG", "mp2", "hls",
+    "aac,,mp3", ",", ";;", "audio/", "/", "+", "mp3 ", " aac", "AAC\0", "m p 3",
+    string.rep("mp3,", 60), string.rep("x", 250),
+}
+
+local VERDICTS = { playable = true, unplayable = true, unknown = true }
+
+local function random_codec(r)
+    local roll = r.int(1, 4)
+    if roll <= 2 then return r.pick(CODEC_STRINGS) end
+    if roll == 3 then
+        -- Two picks glued with a separator, in either case.
+        local a, b = r.pick(CODEC_STRINGS), r.pick(CODEC_STRINGS)
+        local glued = a .. r.pick({ ",", ";", "|", " ", "" }) .. b
+        return r.chance(0.5) and glued:upper() or glued
+    end
+    return random_scalar(r)
+end
+
+local function random_accepts(r)
+    local roll = r.int(1, 5)
+    if roll == 1 then return nil end
+    if roll == 2 then return { mp3 = true } end
+    local list = {}
+    for i = 1, r.int(0, 4) do list[i] = random_codec(r) end
+    return Codecs.set(list)
+end
+
+function targets.codec(r)
+    local value = random_codec(r)
+    local name = Codecs.normalize(value)
+    check(name == nil or Codecs.LABELS[name] ~= nil, "normalize gave an unlabelled name " .. tostring(name))
+    check(name == nil or Codecs.normalize(name) == name, "normalize is not idempotent for " .. tostring(name))
+    check(Codecs.label(value) == (name and Codecs.LABELS[name] or nil), "label disagrees with normalize")
+    check(Codecs.verdict(value, nil) == "playable", "no codec set must mean playable")
+
+    local accepts = random_accepts(r)
+    if accepts then
+        for key, flag in pairs(accepts) do
+            check(Codecs.LABELS[key] and flag == true, "set holds " .. tostring(key))
+        end
+        local described = Codecs.describe(accepts)
+        check(described == nil or is_text(described), "describe returned a non-string")
+    end
+    local verdict = Codecs.verdict(value, accepts)
+    check(VERDICTS[verdict], "verdict " .. tostring(verdict))
+    if accepts and not name then check(verdict == "unknown", "an unnamed codec was judged") end
+    if accepts and name then
+        check(verdict == (accepts[name] and "playable" or "unplayable"), "verdict disagrees with the set")
+    end
+
+    -- The list filter over saved-looking stations, with damaged codec notes.
+    local config = Config.new()
+    config:set("codec_notes", r.chance(0.5) and random_list(r, function(g)
+        return g.chance(0.7) and { key = "uuid:" .. g.pick({ "uuid-1", "uuid-2", "uuid-3" }), codec = random_codec(g) }
+            or random_value(g)
+    end) or nil)
+    local stations = {}
+    for _ = 1, r.int(0, 12) do
+        local record = random_record(r)
+        if type(record) == "table" and r.chance(0.7) then record.codec = random_codec(r) end
+        local station = Station.deserialize(record)
+        if station then stations[#stations + 1] = station end
+    end
+    for _ = 1, r.int(0, 3) do
+        local target = stations[r.int(1, math.max(1, #stations))]
+        local codec = random_codec(r)
+        if config:note_codec(target or random_value(r), codec) then
+            local stored = config:get("codec_notes")
+            check(type(stored) == "table" and #stored <= Config.CODEC_NOTES_LIMIT, "stored notes unbounded")
+            if target then
+                check(config:station_codec(target) == Codecs.normalize(codec), "a note did not take")
+            end
+        end
+    end
+    check(#config:_codec_notes() <= Config.CODEC_NOTES_LIMIT, "codec notes over the limit")
+
+    local keep, show_all = r.chance(0.3), r.chance(0.3)
+    local rows, hidden = Playable.sort(stations, {
+        accepts = accepts, keep = keep, show_all = show_all, codec_of = config:codec_reader(),
+    })
+    check(#rows + hidden == #stations, "rows and hidden do not add up")
+    if keep or show_all or accepts == nil then check(hidden == 0, "hid a station it should have kept") end
+    local reader = config:codec_reader()
+    for i, row in ipairs(rows) do
+        check(VERDICTS[row.verdict], "row verdict")
+        if not keep and not show_all then check(row.verdict ~= "unplayable", "an unplayable row survived") end
+        check(row.codec == Codecs.normalize(reader(row.station)), "row " .. i .. " codec disagrees")
+    end
+end
+
+--- One sniffer case: the bytes, and the verdict they must get (or nil when
+-- any well-formed verdict will do).
+local SNIFF_VERDICTS = { mp3 = true, aac = true, mp4 = true, ogg = true, flac = true, hls = true,
+    empty = true, unknown = true }
+
+local function junk(r, allow_ff)
+    local bytes = {}
+    for i = 1, r.int(0, 120) do
+        local b = r.int(0, 255)
+        if not allow_ff and b == 255 then b = 254 end
+        bytes[i] = string.char(b)
+    end
+    return table.concat(bytes)
+end
+
+local function sniff_case(r)
+    local roll = r.int(1, 8)
+    if roll == 1 or roll == 2 then
+        -- An MPEG audio stream, perhaps joined after some junk that holds no
+        -- sync byte. Whatever its payload, it must never read as AAC.
+        local opts = {
+            version = r.pick({ 3, 2, 0 }), layer = r.pick({ 1, 2, 3 }),
+            bitrate = r.int(1, 14), rate = r.int(0, 2), padding = r.int(0, 1),
+            fill = r.chance(0.5) and r.pick({ 0, 0xF1, 0xFF, 0x55 }) or r.int(0, 255),
+        }
+        local count = r.int(2, 4)
+        local body = Frames.run(Frames.mpeg, count, opts)
+        if #body > 6000 then body = Frames.run(Frames.mpeg, 2, opts) end
+        local prefix = r.chance(0.5) and junk(r, false) or ""
+        return prefix .. body, "mp3"
+    elseif roll == 3 or roll == 4 then
+        local count = r.int(3, 6)
+        local frames = {}
+        for i = 1, count do
+            frames[i] = Frames.adts{ length = r.int(7, 300), rate = r.int(0, 12), profile = r.int(0, 3),
+                fill = r.chance(0.7) and 0 or r.int(0, 254) }
+        end
+        local prefix = r.chance(0.5) and junk(r, false) or ""
+        return prefix .. table.concat(frames), "aac"
+    elseif roll == 5 then
+        -- A real stream cut short or corrupted: any verdict, but a verdict.
+        local body = r.chance(0.5) and Frames.run(Frames.mpeg, 3, { bitrate = r.int(1, 6) })
+            or Frames.run(Frames.adts, 4, { length = r.int(7, 120) })
+        local cut = r.int(0, #body)
+        body = body:sub(1, cut)
+        if r.chance(0.5) and #body > 0 then
+            local at = r.int(1, #body)
+            body = body:sub(1, at - 1) .. string.char(r.int(0, 255)) .. body:sub(at + 1)
+        end
+        return body, nil
+    elseif roll == 6 then
+        local magic = r.pick({ "OggS", "fLaC", "ADIF", "   ftyp", "#EXTM3U", "98791#EXTM3U",
+            "ID3     ", "ID3 WWWW", "ID3" })
+        return magic .. junk(r, true), nil
+    elseif roll == 7 then
+        return random_string(r), nil
+    end
+    return junk(r, true) .. junk(r, true), nil
+end
+
+--- Runs a batch of sniffer cases through one awk process. Returns the first
+-- failing index and its error, or nil.
+local function sniff_batch(cases)
+    local inputs = {}
+    for i, case in ipairs(cases) do inputs[i] = case[1] end
+    local ok, verdicts = pcall(Frames.classify, inputs)
+    if not ok then return 1, tostring(verdicts) end
+    for i, case in ipairs(cases) do
+        local verdict = verdicts[i]
+        if not SNIFF_VERDICTS[verdict] then return i, "verdict " .. tostring(verdict) end
+        if case[2] and verdict ~= case[2] then
+            return i, string.format("expected %s, got %s (%d bytes)", case[2], verdict, #case[1])
+        end
+        if #case[1] == 0 and verdict ~= "empty" then return i, "no bytes but " .. verdict end
+    end
+    return nil
+end
+
+function targets.sniff(r)
+    local failed, err = sniff_batch({ { sniff_case(r) } })
+    if failed then error(err) end
+end
+
+--- Targets that are cheaper run many cases at a time; `run` hands them every
+-- case of a slice at once. Each still replays alone through `targets`.
+local batch_targets = {
+    sniff = function(rngs)
+        local cases = {}
+        for i, r in ipairs(rngs) do cases[i] = { sniff_case(r) } end
+        return sniff_batch(cases)
+    end,
+}
+
+Fuzz.TARGETS = { "persisted", "session", "vote", "codec", "sniff" }
+
+--- How many cases `just test` runs per target; the default is 1500. The
+-- sniffer's cases each cost awk a few kilobytes of input, so it gets fewer.
+Fuzz.SLICE = { sniff = 400 }
 
 --- Runs `iterations` cases per target from `seed`. Returns the failures as
 -- { target =, seed =, index =, err = }, stopping each target at its first.
 function Fuzz.run(iterations, seed, only)
     local failures = {}
     for _, name in ipairs(Fuzz.TARGETS) do
-        if not only or only == name then
+        if (not only or only == name) and batch_targets[name] then
+            -- In chunks, so one awk process never holds more than a few MB.
+            local chunk = 500
+            for first = 1, iterations, chunk do
+                local rngs = {}
+                for index = first, math.min(iterations, first + chunk - 1) do
+                    rngs[#rngs + 1] = rng(seed * 1000003 + index)
+                end
+                local ok, failed, err = pcall(batch_targets[name], rngs)
+                if not ok then failed, err = 1, tostring(failed) end
+                if failed then
+                    failures[#failures + 1] = { target = name, seed = seed, index = first + failed - 1, err = err }
+                    break
+                end
+            end
+        elseif not only or only == name then
             for index = 1, iterations do
                 local r = rng(seed * 1000003 + index)
                 local ok, err = pcall(targets[name], r)

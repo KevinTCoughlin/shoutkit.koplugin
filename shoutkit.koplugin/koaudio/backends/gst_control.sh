@@ -20,7 +20,75 @@
 #   KOAUDIO_START     seconds to start a file at (0 when starting at the top)
 #   KOAUDIO_BYTE_RATE bytes per second, for turning seconds into a byte offset;
 #                     0 means the caller could not work it out and seeking is off
+#
+# The same script is also the codec sniffer that sits between the fetcher and
+# gst-launch (see sniff_filter below); KOAUDIO_SNIFF selects that mode.
 set -u
+
+HERE=$(dirname "$0")
+SNIFF_AWK="$HERE/gst_sniff.awk"
+
+# Quotes one value as a single shell word, for the command strings spawn()
+# hands to `sh -c`. A station URL is free text from a public directory: pasted
+# into a command line unquoted, `http://x/;rm -rf ~` is two commands.
+quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# The codec at the start of file $1, by gst_sniff.awk: mp3, aac, mp4, ogg,
+# flac, hls, empty or unknown. Without od or awk the answer is "unknown", which
+# lets the bytes through to the decoder exactly as before this existed.
+classify() {
+    if [ ! -s "$1" ]; then
+        echo empty
+        return
+    fi
+    if [ -r "$SNIFF_AWK" ] && command -v od >/dev/null 2>&1 && command -v awk >/dev/null 2>&1; then
+        verdict=$(od -An -tu1 -v "$1" 2>/dev/null | tr '\n' ' ' | awk -f "$SNIFF_AWK" 2>/dev/null)
+        echo "${verdict:-unknown}"
+    else
+        echo unknown
+    fi
+}
+
+# Whether this pipeline cannot decode a verdict. The chain is MP3-only (see
+# decode_chain), so anything positively identified as something else is out;
+# "unknown" and "empty" are not, because refusing on a guess would turn a
+# mislabelled but playable station into a refused one.
+unplayable() {
+    case "$1" in
+        mp3|unknown|empty|'') return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+# Sniff mode: stdin is the fetched stream, stdout feeds gst-launch. Reads the
+# first few blocks, writes a verdict to $KOAUDIO_SNIFF, then either passes
+# everything through or -- for a codec the chain cannot decode -- passes
+# nothing, so gst-launch sees end of stream at once instead of sitting in
+# PLAYING on bytes mpegaudioparse silently skips forever.
+#
+# dd, not head: dd issues one read() per block and never reads past what it
+# returns, so whatever it did not take is still on stdin for the cat below.
+# Four blocks rather than one, because the first read of a pipe returns
+# whatever has arrived, which on a slow link can be one TCP segment.
+sniff_filter() {
+    head_file="$KOAUDIO_SNIFF.head"
+    dd bs=4096 count=4 of="$head_file" 2>/dev/null
+    verdict=$(classify "$head_file")
+    echo "$verdict" > "$KOAUDIO_SNIFF.tmp" && mv "$KOAUDIO_SNIFF.tmp" "$KOAUDIO_SNIFF"
+    if unplayable "$verdict"; then
+        rm -f "$head_file"
+        exit 0
+    fi
+    cat "$head_file"
+    rm -f "$head_file"
+    exec cat
+}
+
+if [ -n "${KOAUDIO_SNIFF:-}" ]; then
+    sniff_filter
+fi
 
 STATUS="${KOAUDIO_STATUS:?}"
 COMMAND="${KOAUDIO_COMMAND:?}"
@@ -41,6 +109,9 @@ OFFSET="$START"     # seconds into the item that the current pipeline began at
 STARTED_AT=0        # wall clock when the current pipeline began
 WANT_EXIT=0
 ERROR=""
+ERROR_KIND=""       # unsupported_codec, or empty
+CODEC=""            # what the sniffer found, once it has
+SNIFF="$STATUS.sniff"
 PAUSED_AT=0         # position the pause froze at, so elapsed stops advancing
 
 now() { date +%s 2>/dev/null || echo 0; }
@@ -72,7 +143,14 @@ write_status() {
         # device has no ICY-capable source element anyway, so title stays empty
         # rather than pretending.
         echo "title="
+        echo "codec=$CODEC"
         if [ -n "$ERROR" ]; then echo "error=$ERROR"; fi
+        # Not worth retrying: the same URL will send the same codec. The
+        # controller reports it once instead of reconnecting six times.
+        if [ -n "$ERROR_KIND" ]; then
+            echo "error_kind=$ERROR_KIND"
+            echo "fatal=1"
+        fi
         # The group's exit status is the last command's, and it gates the rename
         # below. An `[ -n "$ERROR" ] && echo` here would return non-zero on the
         # ordinary no-error path and silently skip writing the file at all.
@@ -118,11 +196,36 @@ spawn() {
     GST_PID=$!
 }
 
+# The verdict the sniffer left, or nothing yet.
+sniff_verdict() {
+    [ -s "$SNIFF" ] || return 0
+    read -r verdict < "$SNIFF" 2>/dev/null && echo "$verdict"
+}
+
+# Says plainly that the codec is the problem, and stops there.
+refuse_codec() {
+    CODEC="$1"
+    ERROR="unsupported codec: $1"
+    ERROR_KIND=unsupported_codec
+    set_state error
+}
+
 start_pipeline() {
     ERROR=""
+    rm -f "$SNIFF"
     chain="$(decode_chain) ! volume volume=$(gst_volume) ! $SINK"
+    url=$(quote "$URL")
 
     if [ "$KIND" = file ]; then
+        # A file can be judged before anything starts: read its head here.
+        dd if="$URL" bs=4096 count=4 of="$SNIFF.head" 2>/dev/null
+        verdict=$(classify "$SNIFF.head")
+        rm -f "$SNIFF.head"
+        echo "$verdict" > "$SNIFF"
+        if unplayable "$verdict"; then
+            refuse_codec "$verdict"
+            return 1
+        fi
         if [ "$OFFSET" -gt 0 ] && [ "$BYTE_RATE" -gt 0 ]; then
             # gst-launch cannot be told to seek, so the seek happens before the
             # bytes reach it: skip ahead in the file and feed the rest down a
@@ -130,15 +233,15 @@ start_pipeline() {
             # caller's byte rate assumes; mpegaudioparse resynchronises to the
             # next frame header, so a mid-frame landing costs at most one frame.
             skip=$(( OFFSET * BYTE_RATE / 4096 ))
-            spawn "dd if=$URL bs=4096 skip=$skip 2>/dev/null | gst-launch-1.0 -q fdsrc fd=0 ! $chain"
+            spawn "dd if=$url bs=4096 skip=$skip 2>/dev/null | gst-launch-1.0 -q fdsrc fd=0 ! $chain"
         else
             OFFSET=0
-            spawn "gst-launch-1.0 -q filesrc location=$URL ! $chain"
+            spawn "gst-launch-1.0 -q filesrc location=$url ! $chain"
         fi
     else
         case "$FETCH" in
-            wget) fetcher="wget -q -O - $URL" ;;
-            curl) fetcher="curl -s -L $URL" ;;
+            wget) fetcher="wget -q -O - $url" ;;
+            curl) fetcher="curl -s -L $url" ;;
             *)
                 ERROR="no HTTP client to feed the pipeline"
                 set_state error
@@ -147,12 +250,16 @@ start_pipeline() {
         esac
         # queue2 is the buffer. Without it every hiccup on the link is a gap in
         # the audio, and on an e-reader's Wi-Fi there are many.
-        spawn "$fetcher | gst-launch-1.0 -q fdsrc fd=0 ! queue2 max-size-time=10000000000 ! $chain"
+        # The sniffer sits between the two; see sniff_filter.
+        sniffer="KOAUDIO_SNIFF=$(quote "$SNIFF") sh $(quote "$0")"
+        spawn "$fetcher | $sniffer | gst-launch-1.0 -q fdsrc fd=0 ! queue2 max-size-time=10000000000 ! $chain"
     fi
 
     STARTED_AT=$(now)
     # Nothing here can tell when sound actually starts -- there is no bus to
-    # watch -- so we claim buffering and let the next tick call it playing.
+    # watch. What it can tell is when the first bytes arrived and were judged
+    # decodable: the sniffer's verdict. Until then this is buffering, and a
+    # station that never sends anything never claims to be playing.
     set_state buffering
     return 0
 }
@@ -313,15 +420,30 @@ trap 'WANT_EXIT=1' TERM INT
 
 : > "$LOG" 2>/dev/null
 set_state opening
-start_pipeline || exit 1
+if ! start_pipeline; then
+    rm -f "$SNIFF"
+    [ "$STATE" = error ] || set_state error
+    exit 1
+fi
 
 while [ "$WANT_EXIT" = 0 ]; do
     read_commands
     [ "$WANT_EXIT" = 1 ] && break
 
     if [ "$PAUSED" = 0 ]; then
+        verdict=$(sniff_verdict)
+        if unplayable "$verdict"; then
+            # Checked before liveness: the sniffer ends the pipeline on purpose,
+            # and that is not the stream dropping.
+            stop_pipeline
+            refuse_codec "$verdict"
+            break
+        fi
+        if [ "$verdict" = mp3 ]; then CODEC=mp3; fi
         if pipeline_alive; then
-            [ "$STATE" = buffering ] && set_state playing
+            if [ "$STATE" = buffering ] && [ -n "$verdict" ] && [ "$verdict" != empty ]; then
+                set_state playing
+            fi
         else
             # It ended. For a file that is the end of the episode; for a stream
             # it is the link dropping, which the controller retries.
@@ -343,5 +465,6 @@ while [ "$WANT_EXIT" = 0 ]; do
 done
 
 stop_pipeline
+rm -f "$SNIFF" "$SNIFF.head" "$SNIFF.tmp"
 [ "$STATE" = error ] || STATE=stopped
 write_status

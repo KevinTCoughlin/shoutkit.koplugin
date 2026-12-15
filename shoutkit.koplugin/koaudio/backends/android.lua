@@ -25,6 +25,8 @@ AndroidBackend.__index = AndroidBackend
 
 AndroidBackend.name = "android"
 AndroidBackend.capabilities = { pause = true, seek = true, volume = true, metadata = false }
+--- MediaPlayer's own decoders, which every Android version this targets has.
+AndroidBackend.codecs = { mp3 = true, aac = true, ogg = true, opus = true, flac = true }
 
 function AndroidBackend.is_available()
     local ok = pcall(require, "android")

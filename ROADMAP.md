@@ -57,16 +57,40 @@ this roadmap used to assume for all Kobos.
       device**, which needs the A2DP question answered first.
 - [x] `is_available()` that checks the control socket rather than the sink,
       since the sink never reports failure
-- [ ] Keepalive silence between items, or A2DP drops and eats the first second
-- [ ] Warn once about the MediaTek driver bug that can panic the kernel on
-      return to Nickel
+- [ ] Keepalive silence between items, or A2DP drops and eats the first second.
+      **Tried off-device and left open**: the in-pipeline mixer that the device
+      has the elements for drops the stream as late, and the design that would
+      work changes how items start and stop, for a benefit only the device can
+      show. Findings in `docs/BACKENDS.md`.
+- [x] Warn once about the MediaTek driver bug that can panic the kernel on
+      return to Nickel. Shown before the first station plays on an MTK Kobo,
+      then turned off; *Radio → Settings* turns it back on. The docs give no
+      way to avoid the bug, so the plugin claims none and automates none
+      beyond the stop on teardown it already did.
+  - [ ] On the device: does the panic happen on this route at all, and does
+        anything (stopping playback before leaving KOReader, say) avoid it?
+        If something does, do it on exit and say so in the warning.
 - [x] Network streaming: fetch above GStreamer, bytes into `fdsrc`, `queue2`
       for buffering — a different design from the file case. Smoke-tested
       against a local HTTP server; not yet against a real station on a device.
-- [ ] Decide what the UI does with a backend that cannot change volume live and
+- [x] Decide what the UI does with a backend that cannot change volume live and
       reports no track metadata — both are consequences of `gst-launch` having
-      no control channel, and the now-playing screen currently assumes neither
-- [ ] Filter the station list to MP3: there is no AAC decoder on the device
+      no control channel. Decided: no Volume −/+ (one disabled row says to use
+      the speaker), the station name plus *No track info* instead of a blank
+      title, and a five-second poll once playing steadily, since nothing on
+      screen can change but the sleep timer's minutes. The sleep timer already
+      stops instead of fading. See `docs/BACKENDS.md`. **Not yet looked at on
+      e-ink.**
+- [x] Filter the station list to MP3: there is no AAC decoder on the device.
+      Backends declare a `codecs` set (GStreamer: MP3); directory lists hide
+      what the backend cannot decode and say how many, favourites and
+      recently played keep and grey it, and a setting shows everything. The
+      directory's codec field can be wrong, so `gst_control.sh` also sniffs
+      the first bytes and refuses AAC with a message instead of playing
+      silence, and the plugin remembers what it heard.
+  - [ ] On the device: the sniffer runs on busybox `dd`, `od` and `awk` (if
+        any is missing it lets the bytes through, as before), and a real AAC
+        station is refused rather than silent
 - [ ] Kindle: the same backend with `alsasink`, probing for
       `audioconvert`/`audioresample` rather than just the binary
 - [ ] Decide whether to reuse KinAMP's daemon instead of writing another one

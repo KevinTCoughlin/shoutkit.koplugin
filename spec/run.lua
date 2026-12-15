@@ -27,6 +27,10 @@ local specs = {
     "player_spec",
     "gstreamer_spec",
     "session_spec",
+    "codecs_spec",
+    "playable_spec",
+    "sniff_spec",
+    "ui_spec",
     "fuzz_spec",
 }
 

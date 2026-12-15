@@ -40,6 +40,8 @@ seq=3
 | `elapsed` | Whole seconds into the item; meaningless for a live stream |
 | `duration` | Whole seconds, `0` for a live stream |
 | `error` | Present only when `state=error`; a short human-readable reason |
+| `error_kind` | Optional, with `error`: a machine-readable reason. `unsupported_codec` means the item is in a codec this player cannot decode (and `codec` names it) |
+| `fatal` | Optional, with `error`: `1` means the same item will fail the same way, so the controller reports it instead of reconnecting |
 | `seq` | Highest command sequence number the player has applied |
 
 Rules:

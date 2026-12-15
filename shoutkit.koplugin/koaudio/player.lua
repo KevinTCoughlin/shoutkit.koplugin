@@ -12,6 +12,7 @@ visible, and rarely or never when it is not. That keeps a radio stream from
 forcing a screen refresh on an e-ink display every second.
 ]]
 
+local Codecs = require("koaudio.codecs")
 local Detect = require("koaudio.detect")
 
 local Player = {}
@@ -75,6 +76,17 @@ end
 function Player:capabilities()
     if not self.backend then return {} end
     return self.backend.capabilities or (getmetatable(self.backend) or {}).capabilities or {}
+end
+
+--- The set of codecs the backend plays, as canonical names (koaudio/codecs.lua),
+-- or nil when it does not restrict them -- or there is no backend, in which
+-- case nothing plays and filtering would only hide the reason.
+function Player:codecs()
+    if not self.backend then return nil end
+    local declared = self.backend.codecs
+        or (getmetatable(self.backend) or {}).codecs
+        or (self.backend_module and self.backend_module.codecs)
+    return Codecs.set(declared)
 end
 
 --- Registers a callback invoked on every state or metadata change.

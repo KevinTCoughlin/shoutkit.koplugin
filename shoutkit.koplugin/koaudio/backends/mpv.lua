@@ -32,6 +32,8 @@ MpvBackend.capabilities = {
     volume = true,
     metadata = true,
 }
+-- No `codecs` set: mpv decodes through ffmpeg, which plays every codec the
+-- directory lists. A backend without a set is never filtered.
 
 --- mpv is the only backend that can be probed this cheaply; the device ones
 -- have to look at firmware paths instead.

@@ -27,6 +27,7 @@ Vendored elsewhere via git subtree -- edit it there, not in the copy.
 
 return {
     Player = require("koaudio.player"),
+    Codecs = require("koaudio.codecs"),
     Detect = require("koaudio.detect"),
     Util = require("koaudio.util"),
     _VERSION = "0.1.0",

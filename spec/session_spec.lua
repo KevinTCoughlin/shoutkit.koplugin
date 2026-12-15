@@ -490,3 +490,32 @@ describe("Sleep timer", function()
         assert_.equal(1, session:next_wake())
     end)
 end)
+
+describe("Session and a backend that says retrying is pointless", function()
+    it("reports an unsupported codec once instead of reconnecting", function()
+        local session, backend, _player, events, advance = rig()
+        assert(session:play(STREAM))
+        -- The GStreamer control script calls a stream playing as soon as its
+        -- first bytes arrive, so a codec refusal can follow a "playing".
+        backend.status = { state = "playing" }
+        advance(1)
+        backend.status = { state = "error", error = "unsupported codec: aac",
+            error_kind = "unsupported_codec", codec = "aac", fatal = "1" }
+        assert_.equal("failed", advance(1))
+        assert_.equal("failed", event_names(events))
+        local detail = events[#events].detail
+        assert_.equal("unsupported_codec", detail.error_kind)
+        assert_.equal("aac", detail.codec)
+        assert_.falsy(session:is_active())
+        advance(600)
+        assert_.len(1, backend.plays)
+    end)
+
+    it("still reconnects an ordinary drop", function()
+        local session, backend, _player, events, advance = rig()
+        start_playing(session, backend, advance)
+        backend.status = { state = "error", error = "the stream ended" }
+        assert_.equal("reconnecting", advance(1))
+        assert_.equal("reconnecting", events[#events].name)
+    end)
+end)
