@@ -7,6 +7,11 @@ default: check test
 test:
     luajit spec/run.lua
 
+# Fuzz the saved-list parsing, the playback session and vote replies.
+# A short fixed slice of this already runs in `just test`.
+fuzz ITERATIONS="20000" SEED="1":
+    luajit tools/fuzz.lua {{ITERATIONS}} {{SEED}}
+
 # Syntax-check every Lua file, including the mpv-side control script
 check:
     #!/usr/bin/env bash

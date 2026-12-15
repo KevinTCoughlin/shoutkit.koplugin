@@ -11,7 +11,7 @@ and no speaker.
 
 > **Status: early, but it runs.** The directory client, the playback core and
 > the KOReader UI all work and are tested — the UI against a real KOReader build
-> (`just emulator-smoke`, 18 checks including live HTTPS through KOReader's own
+> (`just emulator-smoke`, 24 checks including live HTTPS through KOReader's own
 > luasec). The gap is **audio backends**: only mpv is implemented, so on an
 > actual e-reader the menu loads and browsing works, but playing a station
 > reports that there is no usable backend. See [ROADMAP.md](ROADMAP.md).
@@ -39,18 +39,43 @@ stopped
 That is live directory search → click reporting → playlist resolution →
 playback → live ICY track metadata, through the same modules the plugin uses.
 
+Inside KOReader (**Tools → Radio**) there is also:
+
+- **Favourites** and **Recently played**, both stored as whole stations, so
+  they play with the directory unreachable. Recently played keeps the last 20,
+  one entry per station, and has a *Clear* row at the bottom.
+- **Search history.** *Search by name* offers your last 15 searches before the
+  keyboard, with a row to clear them.
+- **A sleep timer** on the now-playing screen: 15 to 90 minutes, with the time
+  left shown in whole minutes. The last minute fades out on backends that can
+  change volume live (mpv); GStreamer cannot, so there it just stops. A
+  reconnect does not reset it, and *Stop* cancels it.
+- **Reconnect with backoff.** A stream that drops after it has played is
+  retried after about 2, 4, 8, 16, 32 and 60 seconds, each wait jittered, then
+  the plugin gives up and says so. A stream that never played is reported, not
+  retried, and nothing reconnects after you press *Stop*.
+- **Vote** for the station from the now-playing screen. The directory counts
+  one vote per station every ten minutes; the button says *Voted* for that
+  long, and a refusal or rate limit is explained rather than shown as an error.
+
 ## Design
 
 ```
-main.lua                 menu wiring, and the play sequence
+main.lua                 menu wiring, the play sequence, background ticks
   ui/browse.lua          lists, Trapper-wrapped network calls, NetworkMgr gating
   ui/nowplaying.lua      transport controls; repaints only on change
-  config.lua             LuaSettings; favourites stored whole, not by UUID
+  config.lua             LuaSettings; favourites, recently played, searches
+
+  playback/
+    session.lua          Player + reconnect + sleep timer, on an injected clock
+    backoff.lua          bounded exponential backoff with jitter
+    sleeptimer.lua       wall-clock deadline, optional fade
 
   directory/
     radiobrowser.lua     live API client: mirror discovery, facets, clicks
     station.lua          normalized model; decides which URL is playable
     transport.lua        HTTP behind a seam: luasocket on device, curl in CI
+    votes.lua            vote cooldown, and what to tell the user
   playlist.lua           PLS/M3U unwrapping — and refusing to unwrap HLS
   lib/json.lua           rapidjson when present, pure-Lua fallback otherwise
 
@@ -89,9 +114,10 @@ Needs `luajit` and `mpv`. No luarocks, no KOReader checkout — `just emulator`
 downloads a real KOReader release build for you.
 
 ```sh
-just test              # 65 unit tests, dependency-free runner
+just test              # 166 unit tests, dependency-free runner
 just check             # syntax-check every Lua file
-just emulator-smoke    # load into real KOReader, assert 18 widget checks
+just fuzz              # seeded fuzzing: saved lists, session, vote replies
+just emulator-smoke    # load into real KOReader, assert 24 widget checks
 just emulator          # launch real KOReader to click around (Tools -> Radio)
 just cli search --tag jazz
 just install-kobo      # copy onto a Kobo mounted as USB mass storage

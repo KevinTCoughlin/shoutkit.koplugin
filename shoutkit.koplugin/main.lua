@@ -14,6 +14,11 @@ That sequence, in order and for a reason:
   4. hand it to the Player.
 
 Steps 1 and 2 are network calls, so the whole thing runs inside Trapper.
+
+After that, playback belongs to a Session (playback/session.lua), which
+reconnects a dropped stream and runs the sleep timer. A session needs ticking
+even with the now-playing screen closed, so while one is active a background
+task ticks it every few seconds: a status-file read, never a repaint.
 ]]
 
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
@@ -34,6 +39,8 @@ local Config = require("config")
 local NowPlaying = require("ui/nowplaying")
 local Playlist = require("playlist")
 local RadioBrowser = require("directory.radiobrowser")
+local Session = require("playback.session")
+local Votes = require("directory.votes")
 
 local ShoutKit = WidgetContainer:extend{
     name = "shoutkit",
@@ -48,14 +55,96 @@ function ShoutKit:init()
     -- The player is created lazily: constructing it probes for backends, and
     -- there is no reason to do that for a user who never opens the menu.
     self.player = nil
+    self.session = nil
+    self.votes = Votes.new{ gettext = _ }
+    self.now_playing = nil
     self.ui.menu:registerToMainMenu(self)
 end
 
 function ShoutKit:_get_player()
     if not self.player then
         self.player = Player.new{ volume = self.config:get("volume") }
+        self.session = Session.new{
+            player = self.player,
+            on_event = function(name, detail) self:_on_session_event(name, detail) end,
+        }
     end
     return self.player
+end
+
+function ShoutKit:_is_playing()
+    return self.session ~= nil and self.session:is_active()
+end
+
+--- Whatever ends a session is said once, here, whether or not the
+-- now-playing screen is up.
+function ShoutKit:_on_session_event(name, detail)
+    local text
+    if name == "gave_up" then
+        text = string.format(_("Lost the stream and gave up after %d reconnect attempts."),
+            detail.attempts or 0)
+        if detail.error then text = text .. "\n\n" .. tostring(detail.error) end
+    elseif name == "failed" then
+        text = _("Playback stopped: ") .. tostring(detail.error or "?")
+    elseif name == "slept" then
+        text = _("Sleep timer: radio off.")
+    else
+        return
+    end
+    if self.now_playing then self.now_playing:close() end
+    UIManager:show(InfoMessage:new{ text = text, timeout = name == "slept" and 5 or nil })
+end
+
+--- Keeps one background tick scheduled while the session is active.
+function ShoutKit:_ensure_background()
+    if self._background then return end
+    self._background = function()
+        self._background = nil
+        if not self.session then return end
+        self.session:tick()
+        if self.session:is_active() then self:_ensure_background() end
+    end
+    UIManager:scheduleIn(self.session:next_wake() or Session.IDLE_WAKE, self._background)
+end
+
+function ShoutKit:_stop_background()
+    if self._background then
+        UIManager:unschedule(self._background)
+        self._background = nil
+    end
+end
+
+function ShoutKit:stop()
+    self:_stop_background()
+    if self.now_playing then self.now_playing:close() end
+    if self.session then self.session:stop() end
+end
+
+--- Votes for the station in the background; `done` repaints the button.
+function ShoutKit:_vote(station, done)
+    NetworkMgr:runWhenOnline(function()
+        Trapper:wrap(function()
+            Trapper:info(_("Voting…"))
+            local _ok, message = self.votes:vote(self.directory, station)
+            Trapper:clear()
+            UIManager:show(InfoMessage:new{ text = message, timeout = 4 })
+            if done then done() end
+        end)
+    end)
+end
+
+function ShoutKit:_open_now_playing(station)
+    if self.now_playing then self.now_playing:close() end
+    self.now_playing = NowPlaying.new{
+        session = self.session,
+        config = self.config,
+        station = station,
+        votes = self.votes,
+        on_vote = function(s, done) self:_vote(s, done) end,
+        on_close = function(closed)
+            if self.now_playing == closed then self.now_playing = nil end
+        end,
+    }:show()
 end
 
 function ShoutKit:_browse()
@@ -94,7 +183,7 @@ function ShoutKit:play(station)
 
             Trapper:clear()
 
-            local ok, play_err = player:play(item)
+            local ok, play_err = self.session:play(item)
             if not ok then
                 UIManager:show(InfoMessage:new{
                     text = _("Could not play this station.\n\n") .. tostring(play_err),
@@ -103,27 +192,20 @@ function ShoutKit:play(station)
             end
 
             self.config:remember(station)
-            NowPlaying.new{
-                player = player,
-                config = self.config,
-                station = station,
-            }:show()
+            self:_ensure_background()
+            self:_open_now_playing(station)
         end)
     end)
 end
 
 --- Reopens the now-playing screen for whatever is already playing.
 function ShoutKit:_show_now_playing()
-    local player = self:_get_player()
-    if player.state == "stopped" or not player.item then
+    self:_get_player()
+    if not self:_is_playing() then
         UIManager:show(InfoMessage:new{ text = _("Nothing is playing."), timeout = 3 })
         return
     end
-    NowPlaying.new{
-        player = player,
-        config = self.config,
-        station = self.config:last_station(),
-    }:show()
+    self:_open_now_playing(self.config:last_station())
 end
 
 function ShoutKit:addToMainMenu(menu_items)
@@ -133,15 +215,17 @@ function ShoutKit:addToMainMenu(menu_items)
         sub_item_table = {
             {
                 text = _("Now playing"),
-                enabled_func = function()
-                    return self.player ~= nil and self.player.state ~= "stopped"
-                end,
+                enabled_func = function() return self:_is_playing() end,
                 callback = function() self:_show_now_playing() end,
             },
             {
                 text = _("Favourites"),
-                separator = true,
                 callback = function() self:_browse():favourites() end,
+            },
+            {
+                text = _("Recently played"),
+                separator = true,
+                callback = function() self:_browse():recently_played() end,
             },
             {
                 text = _("Popular stations"),
@@ -162,12 +246,8 @@ function ShoutKit:addToMainMenu(menu_items)
             },
             {
                 text = _("Stop playback"),
-                enabled_func = function()
-                    return self.player ~= nil and self.player.state ~= "stopped"
-                end,
-                callback = function()
-                    if self.player then self.player:stop() end
-                end,
+                enabled_func = function() return self:_is_playing() end,
+                callback = function() self:stop() end,
             },
             {
                 text_func = function()
@@ -192,7 +272,7 @@ end
 --- Playback outlives the reader UI, so a closing document must not orphan the
 -- backend process. KOReader calls this on teardown.
 function ShoutKit:onCloseWidget()
-    if self.player then self.player:stop() end
+    self:stop()
 end
 
 return ShoutKit

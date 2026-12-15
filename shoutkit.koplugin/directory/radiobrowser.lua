@@ -126,18 +126,24 @@ function RadioBrowser:mirrors()
 end
 
 --- Issues `path` against each mirror in turn until one answers.
--- Returns decoded, err. A mirror that returns malformed JSON is treated as a
--- failed mirror, not a failed request, because that is what it is.
+-- Returns decoded, err, status. A mirror that returns malformed JSON is
+-- treated as a failed mirror, not a failed request, because that is what it
+-- is. HTTP 429 is the exception that stops the failover: being rate-limited is
+-- about us, not the mirror, and asking the next one is exactly what a rate
+-- limit is there to prevent.
 function RadioBrowser:request(path, params)
     local query = build_query(params)
     local errors = {}
 
     for _, mirror in ipairs(self:mirrors()) do
         local url = "https://" .. mirror .. path .. query
-        local body, err = self.transport:get(url, {
+        local body, err, status = self.transport:get(url, {
             timeout = self.timeout,
             user_agent = self.user_agent,
         })
+        if tonumber(status) == 429 then
+            return nil, mirror .. ": " .. tostring(err or "HTTP 429"), 429
+        end
         if body then
             local decoded, decode_err = Json.decode(body)
             if decoded then return decoded end
@@ -265,15 +271,35 @@ function RadioBrowser:click(uuid)
     return nil
 end
 
---- Upvotes a station. The API rate-limits this per IP per station.
+--- Upvotes a station. Returns true, message on success, or false, message,
+-- reason, where reason is one of:
+--
+--   "already_voted"  the directory allows one vote per station per IP every
+--                    ten minutes, and refuses the rest with `ok: false`
+--   "rate_limited"   an HTTP 429 from the mirror
+--   "rejected"       any other refusal (an unknown station, say)
+--   "network"        no mirror answered
+--   "invalid"        no UUID, or a reply of the wrong shape
 function RadioBrowser:vote(uuid)
-    if not uuid or uuid == "" then return false, "no uuid" end
-    local response, err = self:request("/json/vote/" .. urlencode(uuid))
-    if not response then return false, err end
-    if type(response) ~= "table" then return false, "unexpected response shape" end
-    if response.ok == true or response.ok == "true" then return true end
-    local message = response.message
-    return false, type(message) == "string" and message ~= "" and message or "vote rejected"
+    if type(uuid) ~= "string" or uuid == "" then return false, "no uuid", "invalid" end
+    local response, err, status = self:request("/json/vote/" .. urlencode(uuid))
+    if not response then
+        return false, err, status == 429 and "rate_limited" or "network"
+    end
+    if type(response) ~= "table" then return false, "unexpected response shape", "invalid" end
+    local message = type(response.message) == "string" and response.message ~= ""
+        and response.message or nil
+    if response.ok == true or response.ok == "true" then
+        return true, message or "voted"
+    end
+    message = message or "vote rejected"
+    -- The server's wording is "you are voting for the same station too often";
+    -- match loosely, since it is prose and not an error code.
+    local lower = message:lower()
+    if lower:find("too often", 1, true) or lower:find("already", 1, true) then
+        return false, message, "already_voted"
+    end
+    return false, message, "rejected"
 end
 
 return RadioBrowser
