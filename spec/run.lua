@@ -12,6 +12,7 @@ package.path = table.concat({
 }, ";")
 
 local Runner = require("runner")
+local Scratch = require("scratch")
 
 -- Exposed as globals so the spec files read like busted's.
 describe = Runner.describe
@@ -38,9 +39,18 @@ local specs = {
     "fuzz_spec",
 }
 
-for _, spec in ipairs(specs) do
-    io.write("\n", spec, " ")
-    require(spec)
-end
+Scratch.start()
 
-os.exit(Runner.report() and 0 or 1)
+-- A spec that raises outside an `it` stops the run, but the scratch directory
+-- still goes.
+local loaded, err = xpcall(function()
+    for _, spec in ipairs(specs) do
+        io.write("\n", spec, " ")
+        require(spec)
+    end
+end, debug.traceback)
+
+local passed = Runner.report()
+if not loaded then print("\nABORTED: " .. tostring(err)) end
+Scratch.finish()
+os.exit((loaded and passed) and 0 or 1)

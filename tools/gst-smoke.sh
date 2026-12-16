@@ -17,7 +17,20 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTROL="$REPO/shoutkit.koplugin/koaudio/backends/gst_control.sh"
-WORK="${TMPDIR:-/tmp}/koaudio-gst-smoke"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/koaudio-gst-smoke.XXXXXX")" || exit 1
+# Removed on any exit, and only ever the directory mktemp just made.
+cleanup() {
+    # Whatever is still running of this script's own background jobs: the
+    # player and the two local servers, when a check failed before stopping them.
+    for pid in $(jobs -p); do kill "$pid" 2>/dev/null; done
+    case "$WORK" in
+        */koaudio-gst-smoke.??????) rm -rf -- "$WORK" ;;
+    esac
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+# And what the tools here put in TMPDIR (wget's lock files) goes with it.
+export TMPDIR="$WORK"
 BASE="$WORK/player"
 MP3="$WORK/tone.mp3"
 DURATION=30
@@ -64,8 +77,6 @@ stop_player() {
     kill -TERM "$CONTROL_PID" 2>/dev/null
     wait "$CONTROL_PID" 2>/dev/null
 }
-
-rm -rf "$WORK"; mkdir -p "$WORK"
 
 echo "== generating a ${DURATION}s constant-bitrate MP3 =="
 # Constant bitrate on purpose: the seek arithmetic assumes it, so testing
