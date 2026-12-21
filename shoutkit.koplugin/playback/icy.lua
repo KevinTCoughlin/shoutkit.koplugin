@@ -153,6 +153,7 @@ local function has_soup(value)
 end
 
 local function track_or_nil(track)
+    if track.artist == "" and AD_CUES[track.title:lower()] then return nil end
     if track.title ~= "" or track.artist ~= "" then return track end
     return nil
 end
@@ -177,9 +178,8 @@ local function parse_layer(raw, depth)
     if track.title == "" then return track_or_nil(track) end
     -- A leading " - " hid a nested block from split_fields.
     if split_fields(track.title) then return parse_layer(track.title, depth + 1) end
-    if track.artist == "" and AD_CUES[track.title:lower()] then return nil end
     if has_soup(track.title) then return nil end
-    return track
+    return track_or_nil(track)
 end
 
 --- { title =, artist = } for an ICY title, or nil when it carries no song.
