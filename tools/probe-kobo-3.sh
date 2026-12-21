@@ -108,7 +108,7 @@ if ip route 2>/dev/null | grep -q default || route -n 2>/dev/null | grep -q '^0\
         timeout 25 sh -c "wget -q -O - '$URL' | gst-launch-1.0 -q fdsrc fd=0 ! queue2 ! mpegaudioparse ! mpg123audiodec ! audioconvert ! audioresample ! fakesink num-buffers=50" 2>&1
         echo "--- wget|fdsrc exit: $?"
     elif command -v curl >/dev/null 2>&1; then
-        timeout 25 sh -c "curl -s '$URL' | gst-launch-1.0 -q fdsrc fd=0 ! queue2 ! mpegaudioparse ! mpg123audiodec ! audioconvert ! audioresample ! fakesink num-buffers=50" 2>&1
+        timeout 25 sh -c "curl --proto =http,https --tlsv1.2 -s '$URL' | gst-launch-1.0 -q fdsrc fd=0 ! queue2 ! mpegaudioparse ! mpg123audiodec ! audioconvert ! audioresample ! fakesink num-buffers=50" 2>&1
         echo "--- curl|fdsrc exit: $?"
     else
         echo "  no wget or curl: the fetch has to be KOReader's own luasocket"

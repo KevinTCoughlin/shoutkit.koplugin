@@ -243,7 +243,7 @@ start_pipeline() {
             # `--` ends the options, so a URL that starts with "-" is not
             # read as one.
             wget) fetcher="wget -q -O - -- $url" ;;
-            curl) fetcher="curl -s -L -- $url" ;;
+            curl) fetcher="curl --proto '=http,https' --tlsv1.2 -s -L -- $url" ;;
             *)
                 ERROR="no HTTP client to feed the pipeline"
                 set_state error
