@@ -265,8 +265,8 @@ end
 function RadioBrowser:click(uuid)
     if not uuid or uuid == "" then return nil end
     local response = self:request("/json/url/" .. urlencode(uuid))
-    if type(response) == "table" and type(response.url) == "string" and response.url ~= "" then
-        return response.url
+    if type(response) == "table" then
+        return Station.stream_url(response.url)
     end
     return nil
 end
