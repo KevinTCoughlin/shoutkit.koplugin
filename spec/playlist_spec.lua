@@ -111,6 +111,34 @@ describe("Playlist.parse", function()
         assert_.len(0, Playlist.parse("", "pls"))
         assert_.len(0, Playlist.parse(nil, "pls"))
     end)
+
+    it("anchors PLS FileN entries to line starts and ignores comments", function()
+        local urls = Playlist.parse(table.concat({
+            "[playlist]",
+            "; File1=http://commented.example/wrong",
+            "Title1=Profile1=http://spoofed.example/wrong",
+            "File1=http://real.example/live.mp3",
+        }, "\r\n"), "pls")
+        assert_.len(1, urls)
+        assert_.equal("http://real.example/live.mp3", urls[1])
+    end)
+
+    it("matches uppercase PLS headers, FileN keys, and stream schemes", function()
+        local urls = Playlist.parse(table.concat({
+            "[PLAYLIST]",
+            "FILE2=HTTPS://example.org/second",
+            "FILE1=HTTP://example.org/first",
+        }, "\n"))
+        assert_.len(2, urls)
+        assert_.equal("HTTP://example.org/first", urls[1])
+        assert_.equal("HTTPS://example.org/second", urls[2])
+        assert_.equal("RTSP://example.org/live", Playlist.parse("RTSP://example.org/live\n", "m3u")[1])
+    end)
+
+    it("rejects playlist URLs containing control characters", function()
+        assert_.len(0, Playlist.parse("http://example.org/live\0bad\nhttp://example.org/x\27[31m\n", "m3u"))
+        assert_.len(0, Playlist.parse("[playlist]\nFile1=http://example.org/a\tb\n", "pls"))
+    end)
 end)
 
 describe("Playlist.resolve", function()
