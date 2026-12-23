@@ -459,6 +459,38 @@ describe("Sleep timer", function()
         assert_.equal(50, player.volume)
     end)
 
+    it("stops playback before restoring faded volume on expiry and on stop", function()
+        local session, backend, player, _events, advance = rig{ volume = 60 }
+        local events_order = {}
+        local orig_stop = backend.stop
+        local orig_set_volume = backend.set_volume
+        function backend:stop()
+            events_order[#events_order + 1] = "stop"
+            return orig_stop(self)
+        end
+        function backend:set_volume(level)
+            events_order[#events_order + 1] = (self.running and "live_vol:" or "stopped_vol:") .. level
+            return orig_set_volume(self, level)
+        end
+
+        start_playing(session, backend, advance)
+        session:set_sleep(1)
+        advance(59)
+        events_order = {}
+        assert_.equal("slept", advance(1))
+        assert_.equal("stop,stopped_vol:60", table.concat(events_order, ","))
+        assert_.equal(60, player.volume)
+
+        -- User stop mid-fade must also stop before restoring volume.
+        start_playing(session, backend, advance)
+        session:set_sleep(1)
+        advance(30)
+        events_order = {}
+        session:stop()
+        assert_.equal("stop,stopped_vol:60", table.concat(events_order, ","))
+        assert_.equal(60, player.volume)
+    end)
+
     it("can be turned off mid-fade, restoring the volume", function()
         local session, backend, player, _events, advance = rig{ volume = 40 }
         start_playing(session, backend, advance)

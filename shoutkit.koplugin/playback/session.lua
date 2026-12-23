@@ -121,16 +121,16 @@ end
 -- reconnect; nothing restarts playback after this except another `play`.
 function Session:stop()
     self:_reset()
-    self.sleep:cancel(self.player)
     self:_stop_player()
+    self.sleep:cancel(self.player)
     return true
 end
 
 --- Ends the session without the user asking (timer, give-up, failure).
 function Session:_end()
     self:_reset()
-    self.sleep:cancel(self.player)
     self:_stop_player()
+    self.sleep:cancel(self.player)
 end
 
 function Session:set_sleep(minutes)
