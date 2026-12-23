@@ -28,6 +28,7 @@ local CASES = {
         "Kenny Loggins - Footloose", "iHeart song" },
     { 'amgTrackId="123" length="00:00:30"', nil, "cue fields with no title" },
     -- Split fields.
+    { 'title ="Song",artist ="Ada"', "Ada - Song", "spaces before equals in split fields" },
     { 'title="Spot Block End",artist=""', nil, "a split-field ad cue with an empty artist" },
     { 'title="Boom Boom Pow",artist="Black Eyed Peas"', "Black Eyed Peas - Boom Boom Pow", "quoted split fields" },
     { 'title="Boom Boom Pow",artist=Black Eyed Peas', "Black Eyed Peas - Boom Boom Pow",
