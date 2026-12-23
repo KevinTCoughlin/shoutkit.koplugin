@@ -163,6 +163,21 @@ describe("RadioBrowser:click", function()
         assert_.nil_(directory:click("uuid-1"))
         assert_.nil_(directory:click(nil))
     end)
+
+    it("rejects non-stream, option-shaped, or control-char URLs returned by a mirror", function()
+        for _, bad in ipairs({
+            "file:///etc/passwd",
+            "--log-file=/tmp/pwn",
+            "http://preferred/\n99 stop",
+            "javascript:alert(1)",
+        }) do
+            local escaped = bad:gsub("\n", "\\n")
+            local directory = client{
+                ["/json/url/"] = '{"ok":true,"url":"' .. escaped .. '"}',
+            }
+            assert_.nil_(directory:click("uuid-1"), "must reject: " .. escaped)
+        end
+    end)
 end)
 
 describe("RadioBrowser:tags and :countries", function()

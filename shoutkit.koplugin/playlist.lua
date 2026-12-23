@@ -14,6 +14,8 @@ then stops, which looks exactly like a flaky station. `is_hls` from the
 directory, the `.m3u8` extension and the HLS content types are all checked.
 ]]
 
+local Station = require("directory.station")
+
 local Playlist = {}
 
 --- Keys are lower case: MIME types are case-insensitive, and `classify`
@@ -88,18 +90,17 @@ local function strip_bom(body)
     return body
 end
 
-local function looks_like_stream(candidate)
-    if not candidate or candidate == "" then return false end
-    return candidate:match("^https?://") ~= nil or candidate:match("^rtsp://") ~= nil
-end
-
 --- Extracts every stream URL from a PLS body, in FileN order.
 local function parse_pls(body)
     local entries = {}
-    for index, url in body:gmatch("[Ff]ile(%d+)%s*=%s*([^\r\n]+)") do
-        url = trim(url)
-        if looks_like_stream(url) then
-            entries[#entries + 1] = { index = tonumber(index), url = url }
+    for line in body:gmatch("[^\r\n]+") do
+        line = trim(line)
+        local index, raw_url = line:match("^[Ff][Ii][Ll][Ee](%d+)%s*=%s*(.+)$")
+        if index then
+            local url = Station.stream_url(raw_url)
+            if url then
+                entries[#entries + 1] = { index = tonumber(index), url = url }
+            end
         end
     end
     table.sort(entries, function(a, b) return a.index < b.index end)
@@ -116,8 +117,9 @@ local function parse_m3u(body)
     local urls = {}
     for line in body:gmatch("[^\r\n]+") do
         line = trim(line)
-        if line ~= "" and line:sub(1, 1) ~= "#" and looks_like_stream(line) then
-            urls[#urls + 1] = line
+        if line ~= "" and line:sub(1, 1) ~= "#" then
+            local url = Station.stream_url(line)
+            if url then urls[#urls + 1] = url end
         end
     end
     return urls
@@ -130,7 +132,7 @@ function Playlist.parse(body, kind)
     if kind == "pls" then return parse_pls(body) end
     if kind == "m3u" then return parse_m3u(body) end
     -- Unknown kind: sniff. A PLS always carries a [playlist] header.
-    if body:find("%[playlist%]") then return parse_pls(body) end
+    if body:find("%[[Pp][Ll][Aa][Yy][Ll][Ii][Ss][Tt]%]") then return parse_pls(body) end
     return parse_m3u(body)
 end
 

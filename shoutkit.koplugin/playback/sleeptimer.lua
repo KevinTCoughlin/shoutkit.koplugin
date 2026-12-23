@@ -101,13 +101,13 @@ local function can_fade(player)
 end
 
 --- Advances the fade. Returns "expired" once the deadline has passed (the
--- timer is then off and the volume restored, so the caller only has to stop
--- playback), "fading" while ramping down, or nil.
+-- caller stops playback first and then calls cancel(player) to clear the timer
+-- and restore the volume without raising it on a still-playing stream),
+-- "fading" while ramping down, or nil.
 function SleepTimer:tick(player)
     if not self.deadline then return nil end
     local remaining = self:remaining()
     if remaining <= 0 then
-        self:cancel(player)
         return "expired"
     end
     if remaining > self.fade_length or not can_fade(player) then return nil end
