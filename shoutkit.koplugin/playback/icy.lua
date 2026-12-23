@@ -72,7 +72,9 @@ local function field_boundary(text, index)
     if index > length then return true end
     local key_end = index
     while key_end <= length and is_key_byte(text:byte(key_end)) do key_end = key_end + 1 end
-    return key_end ~= index and text:byte(key_end) == 61 -- =
+    if key_end == index then return false end
+    -- Match the whitespace trimmed from keys by split_fields.
+    return text:find("^%s*=", key_end) ~= nil
 end
 
 --- The index of the quote that ends a value starting at `from`. An apostrophe
