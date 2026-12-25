@@ -282,16 +282,42 @@ function NowPlaying:_buttons()
     }
 end
 
+function NowPlaying:_open_dialog(text)
+    local dialog
+    dialog = ButtonDialog:new{
+        title = text,
+        title_align = "center",
+        buttons = self:_buttons(),
+        -- Dismissed by tapping outside, too: stop polling and clear state so
+        -- the next title change does not re-open a closed dialog.
+        tap_close_callback = function()
+            if self.dialog == dialog then
+                self.dialog = nil
+                self:_cleanup()
+            end
+        end,
+    }
+    self.dialog = dialog
+    UIManager:show(dialog)
+end
+
+function NowPlaying:_cleanup()
+    if self._poll then
+        UIManager:unschedule(self._poll)
+        self._poll = nil
+    end
+    if self.chooser then
+        UIManager:close(self.chooser)
+        self.chooser = nil
+    end
+    if self.on_close then self.on_close(self) end
+end
+
 function NowPlaying:show()
     -- Remembered, so the first poll does not repaint an unchanged screen: on
     -- e-ink that second paint is a visible flash a second after opening.
     self.last_text = self:_status_text()
-    self.dialog = ButtonDialog:new{
-        title = self.last_text,
-        title_align = "center",
-        buttons = self:_buttons(),
-    }
-    UIManager:show(self.dialog)
+    self:_open_dialog(self.last_text)
     self:_schedule_poll()
     return self
 end
@@ -307,12 +333,7 @@ function NowPlaying:refresh(force)
     self.last_text = text
 
     UIManager:close(self.dialog)
-    self.dialog = ButtonDialog:new{
-        title = text,
-        title_align = "center",
-        buttons = self:_buttons(),
-    }
-    UIManager:show(self.dialog)
+    self:_open_dialog(text)
 end
 
 --- Ticks the session once a second while visible. Whatever ends the session
@@ -336,6 +357,11 @@ end
 
 --- Closes the widget and stops polling. Does *not* stop playback.
 function NowPlaying:close()
+    local had_dialog = self.dialog ~= nil
+    if self.dialog then
+        UIManager:close(self.dialog)
+        self.dialog = nil
+    end
     if self._poll then
         UIManager:unschedule(self._poll)
         self._poll = nil
@@ -344,11 +370,7 @@ function NowPlaying:close()
         UIManager:close(self.chooser)
         self.chooser = nil
     end
-    if self.dialog then
-        UIManager:close(self.dialog)
-        self.dialog = nil
-        if self.on_close then self.on_close(self) end
-    end
+    if had_dialog and self.on_close then self.on_close(self) end
 end
 
 return NowPlaying

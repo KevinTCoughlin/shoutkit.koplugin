@@ -223,6 +223,43 @@ describe("Now playing on a backend with live volume and metadata", function()
         assert_.equal(player, np.player)
         np:close()
     end)
+
+    it("stops polling and does not reopen when dismissed by tapping outside", function()
+        local session, _player, clock, backend = playing(MPV_LIKE, { state = "playing", title = "Song A" })
+        local closed_count = 0
+        UI:reset()
+        local np = NowPlaying.new{
+            session = session,
+            config = Config.new(),
+            station = station("np", "MP3"),
+            on_close = function() closed_count = closed_count + 1 end,
+        }:show()
+        local initial = UI:last("ButtonDialog")
+        assert_.equal("function", type(initial.tap_close_callback))
+
+        -- Refresh replaces the dialog; a stale callback on the old dialog must be ignored.
+        backend.scripted = { { state = "playing", title = "Song B" } }
+        poll(clock, 1)
+        local current = UI:last("ButtonDialog")
+        assert_.truthy(current ~= initial)
+        assert_.equal("function", type(current.tap_close_callback))
+        initial.tap_close_callback()
+        assert_.truthy(np.dialog == current, "stale tap_close_callback closed the current dialog")
+        assert_.equal(0, closed_count)
+
+        -- Tapping outside the current dialog stops polling and prevents later refreshes from reopening it.
+        local shown_before = #UI.shown
+        current.tap_close_callback()
+        assert_.nil_(np.dialog)
+        assert_.nil_(np._poll)
+        assert_.equal(0, #UI.scheduled, "poll timer leaked after tap-close")
+        assert_.equal(1, closed_count)
+
+        backend.scripted = { { state = "playing", title = "Song C" } }
+        session:tick()
+        np:refresh()
+        assert_.equal(shown_before, #UI.shown, "refresh reopened a dismissed dialog")
+    end)
 end)
 
 describe("Now playing with a stream that sends cue metadata", function()
