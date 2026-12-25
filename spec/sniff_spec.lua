@@ -225,3 +225,155 @@ describe("Control script with the sniffer in the pipe", function()
 
     os.execute("rm -rf " .. Util.shell_escape(ROOT))
 end)
+
+describe("Control script pause, resume, seek and log sanitization", function()
+    os.execute("rm -rf " .. Util.shell_escape(ROOT))
+
+    local function write_file(path, data)
+        local f = assert(io.open(path, "wb"))
+        f:write(data)
+        f:close()
+    end
+
+    local function send_cmd(run, seq, line)
+        local f = assert(io.open(run.base .. ".command", "a"))
+        f:write(seq, " ", line, "\n")
+        f:close()
+    end
+
+    local function wait_for(run, predicate, timeout_s)
+        local ticks = (timeout_s or 4) * 10
+        local last
+        for _ = 1, ticks do
+            last = read_status(run)
+            if last and predicate(last) then return last end
+            os.execute("sleep 0.1")
+        end
+        return last or {}
+    end
+
+    local function stop_run(run, seq)
+        send_cmd(run, seq or 99, "stop")
+        for _ = 1, 50 do
+            if not Util.pid_alive(run.pid) then break end
+            os.execute("sleep 0.1")
+        end
+        if Util.pid_alive(run.pid) then os.execute("kill " .. run.pid .. " 2>/dev/null") end
+    end
+
+    it("keeps a resumed stream in buffering until the sniffer sees bytes", function()
+        local dir = rig("resume-silent")
+        write_file(dir .. "/body", Frames.run(Frames.mpeg, 40))
+        -- First fetch sends MP3; second fetch (after resume) sends nothing and holds.
+        local wget_path = dir .. "/bin/wget"
+        write_file(wget_path, "#!/bin/sh\n"
+            .. "if [ -f \"$STUB_DIR/second\" ]; then sleep 6; exit 0; fi\n"
+            .. "touch \"$STUB_DIR/second\"\n"
+            .. "cat \"$STUB_DIR/body\"\n"
+            .. "sleep 6\n")
+        os.execute("chmod +x " .. Util.shell_escape(wget_path))
+
+        local base = dir .. "/player"
+        write_file(base .. ".command", "")
+        os.execute(string.format(
+            "PATH=%s:$PATH STUB_DIR=%s KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s "
+            .. "KOAUDIO_LOG=%s KOAUDIO_URL=http://stub/stream KOAUDIO_KIND=stream "
+            .. "KOAUDIO_SINK=fakesink KOAUDIO_FETCH=wget sh %s >/dev/null 2>&1 & echo $! > %s",
+            Util.shell_escape(dir .. "/bin"), Util.shell_escape(dir),
+            Util.shell_escape(base .. ".status"), Util.shell_escape(base .. ".command"),
+            Util.shell_escape(base .. ".log"), Util.shell_escape(CONTROL),
+            Util.shell_escape(base .. ".pid")))
+        local run = { dir = dir, base = base, pid = tonumber((Util.read_file(base .. ".pid") or ""):match("%d+")) }
+
+        local playing = wait_for(run, function(s) return s.state == "playing" end, 5)
+        assert_.equal("playing", playing.state)
+
+        send_cmd(run, 1, "pause")
+        local paused = wait_for(run, function(s) return s.state == "paused" end, 4)
+        assert_.equal("paused", paused.state)
+
+        send_cmd(run, 2, "resume")
+        os.execute("sleep 0.8")
+        local resumed = read_status(run) or {}
+        stop_run(run, 3)
+
+        assert_.equal("buffering", resumed.state)
+    end)
+
+    it("seeks a paused file from PAUSED_AT and leaves PAUSED mode so playback resumes", function()
+        local dir = rig("seek-paused")
+        local mp3 = dir .. "/episode.mp3"
+        write_file(mp3, Frames.run(Frames.mpeg, 40))
+        -- Stub gst-launch-1.0 stays alive for a file pipeline (filesrc or fdsrc).
+        local gst_path = dir .. "/bin/gst-launch-1.0"
+        write_file(gst_path, "#!/bin/sh\nsleep 10\n")
+        os.execute("chmod +x " .. Util.shell_escape(gst_path))
+
+        local base = dir .. "/player"
+        write_file(base .. ".command", "")
+        os.execute(string.format(
+            "PATH=%s:$PATH STUB_DIR=%s KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s "
+            .. "KOAUDIO_LOG=%s KOAUDIO_URL=%s KOAUDIO_KIND=file KOAUDIO_START=10 "
+            .. "KOAUDIO_BYTE_RATE=4096 KOAUDIO_SINK=fakesink KOAUDIO_FETCH=none "
+            .. "sh %s >/dev/null 2>&1 & echo $! > %s",
+            Util.shell_escape(dir .. "/bin"), Util.shell_escape(dir),
+            Util.shell_escape(base .. ".status"), Util.shell_escape(base .. ".command"),
+            Util.shell_escape(base .. ".log"), Util.shell_escape(mp3),
+            Util.shell_escape(CONTROL), Util.shell_escape(base .. ".pid")))
+        local run = { dir = dir, base = base, pid = tonumber((Util.read_file(base .. ".pid") or ""):match("%d+")) }
+
+        local playing = wait_for(run, function(s) return s.state == "playing" end, 4)
+        assert_.equal("playing", playing.state)
+
+        send_cmd(run, 1, "pause")
+        local paused = wait_for(run, function(s) return s.state == "paused" end, 4)
+        assert_.equal("paused", paused.state)
+        local paused_at = tonumber(paused.elapsed)
+
+        -- Let wall clock advance while paused; a seek must base on PAUSED_AT.
+        os.execute("sleep 3")
+        send_cmd(run, 2, "seek 5")
+        local after = wait_for(run, function(s) return s.state == "playing" end, 4)
+        stop_run(run, 3)
+
+        assert_.equal("playing", after.state)
+        local elapsed = tonumber(after.elapsed)
+        assert_.truthy(elapsed >= paused_at + 5 and elapsed <= paused_at + 6,
+            "expected elapsed near " .. tostring(paused_at + 5) .. ", got " .. tostring(elapsed))
+    end)
+
+    it("sanitizes carriage returns in pipeline error logs so status fields cannot be forged", function()
+        local dir = rig("cr-log")
+        write_file(dir .. "/body", Frames.run(Frames.mpeg, 4))
+        local wget_path = dir .. "/bin/wget"
+        write_file(wget_path, "#!/bin/sh\ncat \"$STUB_DIR/body\"\n")
+        os.execute("chmod +x " .. Util.shell_escape(wget_path))
+        local gst_path = dir .. "/bin/gst-launch-1.0"
+        write_file(gst_path, "#!/bin/sh\ncat >/dev/null\nprintf 'pipeline failed\\rstate=playing\\n' >&2\nexit 1\n")
+        os.execute("chmod +x " .. Util.shell_escape(gst_path))
+
+        local base = dir .. "/player"
+        write_file(base .. ".command", "")
+        os.execute(string.format(
+            "PATH=%s:$PATH STUB_DIR=%s KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s "
+            .. "KOAUDIO_LOG=%s KOAUDIO_URL=http://stub/stream KOAUDIO_KIND=stream "
+            .. "KOAUDIO_SINK=fakesink KOAUDIO_FETCH=wget sh %s >/dev/null 2>&1 & echo $! > %s",
+            Util.shell_escape(dir .. "/bin"), Util.shell_escape(dir),
+            Util.shell_escape(base .. ".status"), Util.shell_escape(base .. ".command"),
+            Util.shell_escape(base .. ".log"), Util.shell_escape(CONTROL),
+            Util.shell_escape(base .. ".pid")))
+        local run = { dir = dir, base = base, pid = tonumber((Util.read_file(base .. ".pid") or ""):match("%d+")) }
+
+        for _ = 1, 50 do
+            if not Util.pid_alive(run.pid) then break end
+            os.execute("sleep 0.1")
+        end
+        if Util.pid_alive(run.pid) then stop_run(run, 1) end
+
+        local final = read_status(run) or {}
+        assert_.equal("error", final.state)
+        assert_.contains(final.error or "", "pipeline failed")
+    end)
+
+    os.execute("rm -rf " .. Util.shell_escape(ROOT))
+end)

@@ -317,7 +317,9 @@ pipeline_alive() {
 
 # Where we are now, so a restart can resume from the same place.
 current_position() {
-    if [ "$STATE" = playing ] || [ "$STATE" = paused ]; then
+    if [ "$STATE" = paused ]; then
+        echo "$PAUSED_AT"
+    elif [ "$STATE" = playing ]; then
         pos=$(( $(now) - STARTED_AT + OFFSET ))
         [ "$pos" -lt 0 ] && pos=0
         echo "$pos"
@@ -329,6 +331,7 @@ current_position() {
 restart_at() {
     OFFSET="$1"
     [ "$OFFSET" -lt 0 ] && OFFSET=0
+    PAUSED=0
     # Say so before tearing anything down. A restart takes about a second, and
     # without this the status file keeps advertising the old pipeline's position
     # the whole time -- so a UI polling it shows the pre-seek position, then
@@ -365,17 +368,18 @@ apply_command() {
             ;;
         resume)
             if [ "$PAUSED" = 1 ]; then
+                PAUSED=0
                 if [ "$KIND" = file ] && pipeline_alive; then
                     signal_pipeline CONT
                     # The clock ran while we were stopped; rebase it so elapsed
                     # does not jump by the length of the pause.
                     OFFSET="$PAUSED_AT"
                     STARTED_AT=$(now)
+                    set_state playing
                 else
+                    [ "$KIND" = file ] && OFFSET="$PAUSED_AT"
                     start_pipeline
                 fi
-                PAUSED=0
-                set_state playing
             fi
             ;;
         seek)
@@ -453,7 +457,7 @@ while [ "$WANT_EXIT" = 0 ]; do
                 STATE=stopped
                 break
             fi
-            ERROR="$(tail -c 400 "$LOG" 2>/dev/null | tr '\n' ' ')"
+            ERROR="$(tail -c 400 "$LOG" 2>/dev/null | tr '\r\n' '  ')"
             [ -z "$ERROR" ] && ERROR="the stream ended"
             set_state error
             break
