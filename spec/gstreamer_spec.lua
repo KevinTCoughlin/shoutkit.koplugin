@@ -7,8 +7,12 @@ file protocol and arithmetic. The parts that genuinely need a pipeline are in
 `tools/gst-smoke.sh`, which is opt-in because CI has no audio device.
 ]]
 
+local Frames = require("audio_frames")
 local GstBackend = require("koaudio.backends.gstreamer")
 local Util = require("koaudio.util")
+
+local HERE = debug.getinfo(1, "S").source:match("@?(.*/)") or "./"
+local CONTROL_SCRIPT = HERE .. "../shoutkit.koplugin/koaudio/backends/gst_control.sh"
 
 local TMP = os.getenv("TMPDIR") or "/tmp"
 
@@ -179,5 +183,164 @@ describe("GStreamer availability", function()
             -- this string is what the UI shows a user with no sound.
             assert_.truthy(type(why) == "string" and #why > 0)
         end
+    end)
+end)
+
+local function write_executable(path, content)
+    local f = assert(io.open(path, "wb"))
+    f:write(content)
+    f:close()
+    os.execute("chmod +x " .. Util.shell_escape(path))
+end
+
+local function wait_status(status_path, pred, timeout_tenths)
+    local last
+    for _ = 1, (timeout_tenths or 40) do
+        last = Util.parse_status(Util.read_file(status_path))
+        if last and pred(last) then return last end
+        os.execute("sleep 0.1")
+    end
+    return last
+end
+
+local function wait_exit(pid, timeout_tenths)
+    for _ = 1, (timeout_tenths or 40) do
+        if not Util.pid_alive(pid) then return true end
+        os.execute("sleep 0.1")
+    end
+    return false
+end
+
+local function append_cmd(cmd_path, seq, line)
+    local f = assert(io.open(cmd_path, "a"))
+    f:write(seq, " ", line, "\n")
+    f:close()
+end
+
+local function with_control(name, opts, fn)
+    local dir = scratch_dir() .. "/ctl-" .. name
+    local bin = dir .. "/bin"
+    os.execute("rm -rf " .. Util.shell_escape(dir) .. " && mkdir -p " .. Util.shell_escape(bin))
+
+    write_executable(bin .. "/gst-launch-1.0", opts.gst_launch or "#!/bin/sh\nexec sleep 30\n")
+    if opts.wget then
+        write_executable(bin .. "/wget", opts.wget)
+    end
+
+    local status_path = dir .. "/ctl.status"
+    local cmd_path = dir .. "/ctl.command"
+    local log_path = dir .. "/ctl.log"
+    local pid_path = dir .. "/ctl.pid"
+    assert(io.open(cmd_path, "w")):close()
+
+    local env = {
+        "PATH=" .. Util.shell_escape(bin .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin")),
+        "KOAUDIO_STATUS=" .. Util.shell_escape(status_path),
+        "KOAUDIO_COMMAND=" .. Util.shell_escape(cmd_path),
+        "KOAUDIO_LOG=" .. Util.shell_escape(log_path),
+        "KOAUDIO_URL=" .. Util.shell_escape(opts.url),
+        "KOAUDIO_KIND=" .. Util.shell_escape(opts.kind),
+        "KOAUDIO_SINK=fakesink",
+        "KOAUDIO_VOLUME=70",
+        "KOAUDIO_FETCH=" .. Util.shell_escape(opts.fetch or "none"),
+        "KOAUDIO_START=" .. tostring(opts.start or 0),
+        "KOAUDIO_BYTE_RATE=" .. tostring(opts.byte_rate or 0),
+    }
+    for k, v in pairs(opts.extra_env or {}) do
+        env[#env + 1] = k .. "=" .. Util.shell_escape(v)
+    end
+
+    local launch = table.concat(env, " ")
+        .. " sh " .. Util.shell_escape(CONTROL_SCRIPT)
+        .. " >>" .. Util.shell_escape(log_path) .. " 2>&1 & echo $! >" .. Util.shell_escape(pid_path)
+    os.execute("sh -c " .. Util.shell_escape(launch))
+
+    local pid = tonumber((Util.read_file(pid_path) or ""):match("%d+"))
+    assert_.truthy(pid)
+
+    local ok, err = pcall(fn, {
+        dir = dir,
+        pid = pid,
+        status_path = status_path,
+        cmd_path = cmd_path,
+    })
+
+    if Util.pid_alive(pid) then
+        append_cmd(cmd_path, 999, "stop")
+        if not wait_exit(pid, 20) then
+            os.execute("kill -TERM " .. pid .. " 2>/dev/null")
+            wait_exit(pid, 10)
+        end
+    end
+    os.execute("rm -rf " .. Util.shell_escape(dir))
+    if not ok then error(err, 0) end
+end
+
+describe("GStreamer control script pause, resume, and seek", function()
+    it("keeps a resumed live stream in buffering until the sniffer sees audio", function()
+        local mp3_path = scratch_dir() .. "/ctl-stream.mp3"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+        local seen_path = scratch_dir() .. "/ctl-stream.seen"
+        os.remove(seen_path)
+
+        with_control("stream-resume", {
+            kind = "stream",
+            url = "http://example.invalid/live.mp3",
+            fetch = "wget",
+            extra_env = { FAKE_MP3 = mp3_path, FAKE_SEEN = seen_path },
+            wget = "#!/bin/sh\nif [ ! -f \"$FAKE_SEEN\" ]; then\n  : > \"$FAKE_SEEN\"\n  cat \"$FAKE_MP3\"\nfi\nexec sleep 30\n",
+            gst_launch = "#!/bin/sh\ncat >/dev/null\n",
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+
+            append_cmd(ctx.cmd_path, 1, "pause")
+            s = wait_status(ctx.status_path, function(st) return st.state == "paused" end)
+            assert_.equal("paused", s and s.state)
+
+            append_cmd(ctx.cmd_path, 2, "resume")
+            s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 2 end)
+            assert_.equal("buffering", s and s.state)
+        end)
+
+        os.remove(mp3_path)
+        os.remove(seen_path)
+    end)
+
+    it("unpauses and keeps paused position when seeking a paused file", function()
+        local mp3_path = scratch_dir() .. "/ctl-seek.mp3"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+
+        with_control("file-seek-paused", {
+            kind = "file",
+            url = mp3_path,
+            start = 10,
+            byte_rate = 4096,
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+
+            append_cmd(ctx.cmd_path, 1, "pause")
+            s = wait_status(ctx.status_path, function(st) return st.state == "paused" end)
+            assert_.equal("paused", s and s.state)
+            local paused_elapsed = tonumber(s.elapsed)
+
+            -- Wait so wall clock drifts past paused_elapsed before seeking.
+            os.execute("sleep 2")
+            append_cmd(ctx.cmd_path, 2, "seek 5")
+            s = wait_status(ctx.status_path, function(st)
+                return tonumber(st.seq) == 2 and st.state == "playing"
+            end, 25)
+            assert_.equal("playing", s and s.state)
+            local after = tonumber(s and s.elapsed) or 999
+            assert_.truthy(after >= paused_elapsed + 5 and after <= paused_elapsed + 6,
+                "expected elapsed near " .. (paused_elapsed + 5) .. ", got " .. tostring(after))
+        end)
+
+        os.remove(mp3_path)
     end)
 end)

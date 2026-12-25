@@ -339,7 +339,10 @@ restart_at() {
     # seek has not landed yet" from "the seek did nothing".
     set_state buffering
     stop_pipeline
-    start_pipeline
+    if ! start_pipeline; then
+        [ "$STATE" = error ] || set_state error
+        WANT_EXIT=1
+    fi
 }
 
 apply_command() {
@@ -378,7 +381,10 @@ apply_command() {
                     set_state playing
                 else
                     [ "$KIND" = file ] && OFFSET="$PAUSED_AT"
-                    start_pipeline
+                    if ! start_pipeline; then
+                        [ "$STATE" = error ] || set_state error
+                        WANT_EXIT=1
+                    fi
                 fi
             fi
             ;;
