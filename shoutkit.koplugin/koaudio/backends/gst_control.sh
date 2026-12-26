@@ -212,6 +212,7 @@ refuse_codec() {
 
 start_pipeline() {
     ERROR=""
+    ERROR_KIND=""
     rm -f "$SNIFF"
     chain="$(decode_chain) ! volume volume=$(gst_volume) ! $SINK"
     url=$(quote "$URL")
@@ -422,6 +423,7 @@ apply_command() {
             ;;
         loadfile)
             URL="$arg"
+            CODEC=""
             restart_at 0
             ;;
     esac
@@ -472,14 +474,27 @@ while [ "$WANT_EXIT" = 0 ]; do
                 set_state playing
             fi
         else
-            # It ended. For a file that is the end of the episode; for a stream
-            # it is the link dropping, which the controller retries.
-            if [ "$KIND" = file ]; then
+            # It ended. Reap the pipeline so its exit status distinguishes
+            # normal file EOF (0) from a failed file pipeline (non-zero); for a
+            # stream any exit is the link dropping, which the controller retries.
+            rc=1
+            if [ -n "$GST_PID" ]; then
+                wait "$GST_PID" 2>/dev/null
+                rc=$?
+                GST_PID=""
+            fi
+            if [ "$KIND" = file ] && [ "$rc" -eq 0 ]; then
                 STATE=stopped
                 break
             fi
             ERROR="$(tail -c 400 "$LOG" 2>/dev/null | tr '\r\n' '  ')"
-            [ -z "$ERROR" ] && ERROR="the stream ended"
+            if [ -z "$ERROR" ]; then
+                if [ "$KIND" = file ]; then
+                    ERROR="playback failed"
+                else
+                    ERROR="the stream ended"
+                fi
+            fi
             set_state error
             break
         fi
