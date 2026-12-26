@@ -390,4 +390,35 @@ describe("GStreamer control script pause, resume, and seek", function()
         os.remove(ready_path)
         os.remove(marker_path)
     end)
+
+    it("reports stopped on normal file EOF and error when a file pipeline exits non-zero", function()
+        local mp3_path = scratch_dir() .. "/ctl-file-exit.mp3"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+
+        with_control("file-eof-ok", {
+            kind = "file",
+            url = mp3_path,
+            gst_launch = "#!/bin/sh\nexit 0\n",
+        }, function(ctx)
+            assert_.truthy(wait_exit(ctx.pid, 40), "control script did not exit on file EOF")
+            local final = Util.parse_status(Util.read_file(ctx.status_path))
+            assert_.equal("stopped", final and final.state)
+            assert_.nil_(final and final.error)
+        end)
+
+        with_control("file-exit-error", {
+            kind = "file",
+            url = mp3_path,
+            gst_launch = "#!/bin/sh\nprintf 'file decode failed\\rstate=stopped\\n' >&2\nexit 1\n",
+        }, function(ctx)
+            assert_.truthy(wait_exit(ctx.pid, 40), "control script did not exit on file error")
+            local final = Util.parse_status(Util.read_file(ctx.status_path))
+            assert_.equal("error", final and final.state)
+            assert_.contains(final and final.error or "", "file decode failed")
+        end)
+
+        os.remove(mp3_path)
+    end)
 end)
