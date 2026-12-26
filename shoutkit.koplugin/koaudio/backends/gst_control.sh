@@ -297,6 +297,9 @@ signal_pipeline() {
 stop_pipeline() {
     if [ -n "$GST_PID" ]; then
         signal_pipeline TERM
+        # A paused file pipeline is stopped with SIGSTOP and cannot handle
+        # SIGTERM until resumed; SIGCONT delivers the queued TERM at once.
+        signal_pipeline CONT
         # Poll for the exit rather than sleeping a flat second: this runs on
         # every seek, and a second of dead air per seek is the difference
         # between a scrubber that feels broken and one that does not.

@@ -343,4 +343,35 @@ describe("GStreamer control script pause, resume, and seek", function()
 
         os.remove(mp3_path)
     end)
+
+    it("resumes a SIGSTOP-paused file pipeline so SIGTERM stops it cleanly", function()
+        local mp3_path = scratch_dir() .. "/ctl-stop-paused.mp3"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+        local term_marker = scratch_dir() .. "/ctl-stop-paused.term"
+        os.remove(term_marker)
+
+        with_control("file-stop-paused", {
+            kind = "file",
+            url = mp3_path,
+            extra_env = { TERM_MARKER = term_marker },
+            gst_launch = "#!/bin/sh\ntrap ': > \"$TERM_MARKER\"; exit 0' TERM\nsleep 30 &\nwait $!\n",
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+
+            append_cmd(ctx.cmd_path, 1, "pause")
+            s = wait_status(ctx.status_path, function(st) return st.state == "paused" end)
+            assert_.equal("paused", s and s.state)
+
+            append_cmd(ctx.cmd_path, 2, "stop")
+            assert_.truthy(wait_exit(ctx.pid, 40), "control script should exit on stop")
+            assert_.truthy(io.open(term_marker, "r") ~= nil,
+                "paused pipeline must receive SIGTERM instead of waiting for SIGKILL")
+        end)
+
+        os.remove(mp3_path)
+        os.remove(term_marker)
+    end)
 end)
