@@ -167,7 +167,10 @@ describe("mpv control script status file", function()
             get_property_number = function() return 0 end,
             get_property = function() return "mp3" end,
             observe_property = function(_, _, fn) callbacks.observe = fn end,
-            add_periodic_timer = function() end,
+            add_periodic_timer = function(_, fn)
+                callbacks.timers = callbacks.timers or {}
+                callbacks.timers[#callbacks.timers + 1] = fn
+            end,
             register_event = function(name, fn) callbacks[name] = fn end,
         }
         local env = setmetatable({
@@ -226,6 +229,30 @@ describe("mpv control script status file", function()
         local stream_status = Util.parse_status(Util.read_file(stream_status_path))
         os.remove(stream_status_path)
         assert_.equal("error", stream_status.state)
+    end)
+
+    it("keeps terminal end-file status when property observers or timers fire before exit", function()
+        local file_cb, file_path = load_control({}, "file")
+        file_cb["end-file"]{ reason = "eof" }
+        file_cb.observe()
+        file_cb.timers[1]()
+        local file_status = Util.parse_status(Util.read_file(file_path))
+        assert_.equal("stopped", file_status.state)
+        -- A replacement item (loadfile -> start-file) resumes normal status updates.
+        assert_.truthy(file_cb["start-file"])
+        file_cb["start-file"]()
+        local resumed = Util.parse_status(Util.read_file(file_path))
+        assert_.equal("playing", resumed.state)
+        os.remove(file_path)
+
+        local err_cb, err_path = load_control({}, "stream")
+        err_cb["end-file"]{ reason = "error", error = "connection reset" }
+        err_cb.observe()
+        err_cb.timers[1]()
+        local err_status = Util.parse_status(Util.read_file(err_path))
+        os.remove(err_path)
+        assert_.equal("error", err_status.state)
+        assert_.equal("connection reset", err_status.error)
     end)
 
     it("applies a speed command in range, reports it, and keeps elapsed in media time", function()

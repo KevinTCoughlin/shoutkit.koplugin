@@ -23,6 +23,7 @@ local command_path = os.getenv("KOAUDIO_COMMAND")
 local item_kind = os.getenv("KOAUDIO_KIND") or "stream"
 
 local last_seq = 0
+local ended = false
 
 --- A value for the key=value status file. Stream metadata (ICY titles above
 -- all) and error strings come from the network: a newline in one would start a
@@ -33,7 +34,7 @@ local function clean(value)
 end
 
 local function write_status()
-    if not status_path then return end
+    if not status_path or ended then return end
     local metadata = mp.get_property_native("metadata") or {}
     local idle = mp.get_property_bool("core-idle")
     local paused = mp.get_property_bool("pause")
@@ -79,6 +80,7 @@ local function apply(verb, arg)
         mp.set_property_bool("pause", not mp.get_property_bool("pause"))
     elseif verb == "stop" then
         mp.commandv("quit")
+        return
     elseif verb == "volume" then
         local n = tonumber(arg)
         if n then mp.set_property_number("volume", n) end
@@ -120,8 +122,14 @@ mp.observe_property("pause", "bool", write_status)
 mp.add_periodic_timer(1, write_status)
 mp.add_periodic_timer(0.25, poll_commands)
 
+mp.register_event("start-file", function()
+    ended = false
+    write_status()
+end)
+
 mp.register_event("end-file", function(event)
     if not status_path then return end
+    ended = true
     -- Distinguish "the stream dropped" from a normal teardown (requested quit,
     -- or a local file reaching end-of-file): the former is an error the UI must
     -- surface, the latter ends cleanly as stopped.
