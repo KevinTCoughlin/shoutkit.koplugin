@@ -109,9 +109,18 @@ local function split_fields(raw)
         local key = trim(raw:sub(cursor, equals - 1)):lower()
         if not key:find("^[%w_]+$") then return nil end
         cursor = equals + 1
-        local quote = raw:sub(cursor, cursor)
+        local value_start = cursor
+        while value_start <= length do
+            local byte = raw:byte(value_start)
+            if byte == 32 or (byte >= 9 and byte <= 13) then
+                value_start = value_start + 1
+            else
+                break
+            end
+        end
+        local quote = raw:sub(value_start, value_start)
         if quote == "'" or quote == '"' then
-            cursor = cursor + 1
+            cursor = value_start + 1
             local close = closing_quote(raw, cursor, quote)
             if not close then
                 set(key, raw:sub(cursor))
@@ -149,9 +158,10 @@ local function split_artist_title(value)
     return { title = trim(value:sub(separator + 3)), artist = trim(value:sub(1, separator - 1)) }
 end
 
---- `="` or `='` left in a title is wire format that did not come apart.
+--- `="` or `='` (with optional spaces after `=`) left in a title is wire format
+-- that did not come apart.
 local function has_soup(value)
-    return value:find('="', 1, true) ~= nil or value:find("='", 1, true) ~= nil
+    return value:find('=%s*["\']') ~= nil
 end
 
 local function track_or_nil(track)
