@@ -278,11 +278,15 @@ signal_pipeline() {
     # did not, including a setsid that chose to fork rather than exec. Signals
     # to processes that are already gone are free, so trying both costs nothing
     # and leaving an orphan holding the A2DP socket costs everything.
-    kill "-$sig" -- "-$GST_PID" 2>/dev/null
-    kill "-$sig" "$GST_PID" 2>/dev/null
+    # Omit `--`: both dash and busybox sh reject `kill -SIG -- -PID`.
+    if [ "$HAVE_SETSID" = 1 ]; then
+        kill "-$sig" "-$GST_PID" 2>/dev/null
+    fi
     # /proc rather than `ps -o`: Kobo's busybox ps takes no format options, so
     # parsing its columns would work on the desktop and quietly do nothing on
-    # the device -- which is exactly where the orphan matters.
+    # the device -- which is exactly where the orphan matters. Signal children
+    # before $GST_PID so a dying wrapper shell cannot reparent them to PID 1
+    # before they receive SIGCONT/SIGTERM.
     for stat in /proc/[0-9]*/stat; do
         [ -r "$stat" ] || continue
         # "pid (comm) state ppid ...", and comm can contain spaces, so cut after
@@ -292,16 +296,27 @@ signal_pipeline() {
         child="${stat#/proc/}"
         kill "-$sig" "${child%/stat}" 2>/dev/null
     done
+    kill "-$sig" "$GST_PID" 2>/dev/null
+}
+
+pipeline_group_alive() {
+    [ -n "$GST_PID" ] || return 1
+    kill -0 "$GST_PID" 2>/dev/null && return 0
+    [ "$HAVE_SETSID" = 1 ] && kill -0 "-$GST_PID" 2>/dev/null
 }
 
 stop_pipeline() {
     if [ -n "$GST_PID" ]; then
         signal_pipeline TERM
-        # Poll for the exit rather than sleeping a flat second: this runs on
-        # every seek, and a second of dead air per seek is the difference
-        # between a scrubber that feels broken and one that does not.
+        # A file pipeline paused with SIGSTOP cannot handle SIGTERM until
+        # SIGCONT wakes it; without CONT it stalls until SIGKILL below.
+        signal_pipeline CONT
+        # Poll the whole process group, not just the wrapper shell $GST_PID:
+        # `sh -c` exits immediately on SIGTERM while gst-launch is still
+        # running its own clean shutdown, and jumping straight to SIGKILL
+        # would cut that teardown short.
         i=0
-        while [ "$i" -lt 10 ] && kill -0 "$GST_PID" 2>/dev/null; do
+        while [ "$i" -lt 10 ] && pipeline_group_alive; do
             sleep 0.1 2>/dev/null || sleep 1
             i=$((i + 1))
         done

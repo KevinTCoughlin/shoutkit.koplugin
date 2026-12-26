@@ -343,4 +343,51 @@ describe("GStreamer control script pause, resume, and seek", function()
 
         os.remove(mp3_path)
     end)
+
+    it("resumes a SIGSTOP-paused file pipeline so SIGTERM stops it cleanly", function()
+        local mp3_path = scratch_dir() .. "/ctl-stop-paused.mp3"
+        local ready_path = scratch_dir() .. "/ctl-stop-paused.ready"
+        local marker_path = scratch_dir() .. "/ctl-stop-paused.term"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+        os.remove(ready_path)
+        os.remove(marker_path)
+
+        with_control("file-stop-paused", {
+            kind = "file",
+            url = mp3_path,
+            extra_env = { READY_MARKER = ready_path, TERM_MARKER = marker_path },
+            gst_launch = "#!/bin/sh\n"
+                .. "trap 'kill $child 2>/dev/null; echo clean > \"$TERM_MARKER\"; exit 0' TERM\n"
+                .. "sleep 30 &\nchild=$!\n: > \"$READY_MARKER\"\nwait $child\n",
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+            local ready = false
+            for _ = 1, 40 do
+                if Util.read_file(ready_path) ~= nil then
+                    ready = true
+                    break
+                end
+                os.execute("sleep 0.1")
+            end
+            assert_.truthy(ready, "gst-launch stub did not install TERM trap in time")
+
+            append_cmd(ctx.cmd_path, 1, "pause")
+            s = wait_status(ctx.status_path, function(st) return st.state == "paused" end)
+            assert_.equal("paused", s and s.state)
+
+            append_cmd(ctx.cmd_path, 2, "stop")
+            assert_.truthy(wait_exit(ctx.pid, 40), "control script did not exit")
+            local final = Util.parse_status(Util.read_file(ctx.status_path))
+            assert_.equal("stopped", final and final.state)
+            assert_.equal("clean\n", Util.read_file(marker_path),
+                "paused pipeline must receive SIGCONT so SIGTERM runs instead of hanging until SIGKILL")
+        end)
+
+        os.remove(mp3_path)
+        os.remove(ready_path)
+        os.remove(marker_path)
+    end)
 end)
