@@ -156,7 +156,7 @@ describe("mpv control script status file", function()
 
     --- Loads mpv_control.lua against a stub `mp`, the way mpv itself would, and
     --- returns the registered callbacks plus the status path it writes.
-    local function load_control(metadata)
+    local function load_control(metadata, kind)
         local path = package.path:match("([^;]*)%?%.lua")
         local script = assert(loadfile(path .. "koaudio/backends/mpv_control.lua"))
         local status_path = os.tmpname()
@@ -175,6 +175,7 @@ describe("mpv control script status file", function()
             os = setmetatable({
                 getenv = function(name)
                     if name == "KOAUDIO_STATUS" then return status_path end
+                    if name == "KOAUDIO_KIND" then return kind end
                 end,
             }, { __index = os }),
         }, { __index = _G })
@@ -203,6 +204,28 @@ describe("mpv control script status file", function()
         os.remove(status_path)
         assert_.equal("error", status.state)
         assert_.equal("boom state=stopped", status.error)
+    end)
+
+    it("reports stopped on normal eof for a file, and error for a stream or file error", function()
+        local file_cb, file_status_path = load_control({}, "file")
+        file_cb["end-file"]{ reason = "eof" }
+        local file_status = Util.parse_status(Util.read_file(file_status_path))
+        os.remove(file_status_path)
+        assert_.equal("stopped", file_status.state)
+        assert_.nil_(file_status.error)
+
+        local file_err_cb, file_err_path = load_control({}, "file")
+        file_err_cb["end-file"]{ reason = "error", file_error = "loading failed" }
+        local file_err_status = Util.parse_status(Util.read_file(file_err_path))
+        os.remove(file_err_path)
+        assert_.equal("error", file_err_status.state)
+        assert_.equal("loading failed", file_err_status.error)
+
+        local stream_cb, stream_status_path = load_control({}, "stream")
+        stream_cb["end-file"]{ reason = "eof" }
+        local stream_status = Util.parse_status(Util.read_file(stream_status_path))
+        os.remove(stream_status_path)
+        assert_.equal("error", stream_status.state)
     end)
 
     it("applies a speed command in range, reports it, and keeps elapsed in media time", function()
@@ -375,6 +398,31 @@ describe("Player playback speed", function()
         assert(ok_play, err)
         assert_.contains(commands[1], "--speed=1.500")
         assert_.contains(commands[1], "--audio-pitch-correction=yes")
+        assert_.contains(commands[1], "KOAUDIO_KIND=file")
         assert_.contains(commands[2], "--speed=4.000")
+    end)
+
+    it("mpv passes KOAUDIO_KIND=stream for live streams", function()
+        local Mpv = require("koaudio.backends.mpv")
+        local dir = os.tmpname()
+        os.remove(dir)
+        os.execute("mkdir -p '" .. dir .. "'")
+        local backend = Mpv.new{ runtime_dir = dir }
+        local real_execute, commands = os.execute, {}
+        os.execute = function(cmd)
+            commands[#commands + 1] = cmd
+            local f = io.open(backend.pid_path, "w")
+            f:write("12345\n")
+            f:close()
+            return 0
+        end
+        local ok_play, err = pcall(function()
+            assert_.truthy(backend:play({ url = "http://radio/stream", kind = "stream" }, { volume = 50 }))
+            backend.pid = nil
+        end)
+        os.execute = real_execute
+        os.execute("rm -rf '" .. dir .. "'")
+        assert(ok_play, err)
+        assert_.contains(commands[1], "KOAUDIO_KIND=stream")
     end)
 end)
