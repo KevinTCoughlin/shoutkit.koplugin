@@ -211,6 +211,8 @@ refuse_codec() {
 }
 
 start_pipeline() {
+    # A new connection has no codec verdict until its own bytes arrive.
+    CODEC=""
     ERROR=""
     ERROR_KIND=""
     rm -f "$SNIFF"
