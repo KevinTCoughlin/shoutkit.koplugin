@@ -28,6 +28,12 @@ describe("Json.decode", function()
         assert_.equal("Caf\195\169 \240\159\142\181", value[1])
     end)
 
+    it("replaces unpaired UTF-16 surrogates with U+FFFD instead of invalid UTF-8", function()
+        assert_.equal("\239\191\189", Json.decode('"\\uD800"'))
+        assert_.equal("\239\191\189", Json.decode('"\\uDC00"'))
+        assert_.equal("\239\191\189A", Json.decode('"\\uD800\\u0041"'))
+    end)
+
     it("returns an error rather than raising on malformed input", function()
         assert_.nil_((Json.decode('{"bad":')))
         assert_.truthy(select(2, Json.decode('{"bad":')))
