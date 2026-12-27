@@ -81,6 +81,25 @@ describe("GStreamer seeking", function()
         local written = Util.read_file(b.command_path) or ""
         assert_.truthy(written:match("1 seek %-30"))
     end)
+
+    it("rejects non-finite seek offsets and ignores NaN volume", function()
+        local b = backend()
+        b.pid = 1
+        b.item = { url = "/tmp/x.mp3", kind = "file" }
+        b.byte_rate = 16000
+        b.volume = 55
+        os.remove(b.command_path)
+        assert_.falsy(b:seek(0 / 0))
+        assert_.falsy(b:seek(math.huge))
+        assert_.falsy(b:seek(-math.huge))
+        assert_.falsy(b:seek_to(0 / 0))
+        assert_.falsy(b:seek_to(math.huge))
+        assert_.falsy(b:seek_to(-math.huge))
+        assert_.equal(55, b.volume)
+        b:set_volume(0 / 0)
+        assert_.equal(55, b.volume)
+        assert_.equal("", Util.read_file(b.command_path) or "")
+    end)
 end)
 
 describe("GStreamer byte-rate arithmetic", function()
@@ -418,6 +437,46 @@ describe("GStreamer control script pause, resume, and seek", function()
             local final = Util.parse_status(Util.read_file(ctx.status_path))
             assert_.equal("error", final and final.state)
             assert_.contains(final and final.error or "", "file decode failed")
+        end)
+
+        os.remove(mp3_path)
+    end)
+
+    it("ignores invalid or empty seek, seek_to and volume arguments without crashing", function()
+        local mp3_path = scratch_dir() .. "/ctl-bad-args.mp3"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+
+        with_control("file-bad-args", {
+            kind = "file",
+            url = mp3_path,
+            start = 10,
+            byte_rate = 4096,
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+
+            append_cmd(ctx.cmd_path, 1, "seek abc")
+            append_cmd(ctx.cmd_path, 2, "seek nan")
+            append_cmd(ctx.cmd_path, 3, "seek")
+            append_cmd(ctx.cmd_path, 4, "seek_to")
+            append_cmd(ctx.cmd_path, 5, "seek_to abc")
+            append_cmd(ctx.cmd_path, 6, "volume abc")
+            append_cmd(ctx.cmd_path, 7, "volume nan")
+            append_cmd(ctx.cmd_path, 8, "volume 150")
+            s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 8 end, 30)
+            assert_.truthy(s, "control script stopped responding after bad numeric args")
+            assert_.equal(8, tonumber(s.seq), "control script stopped responding after bad numeric args")
+            assert_.equal("playing", s.state)
+            assert_.equal("100", s.volume)
+            local elapsed = tonumber(s.elapsed) or 0
+            assert_.truthy(elapsed >= 10, "invalid seek_to must not reset OFFSET below 10, got " .. tostring(elapsed))
+
+            append_cmd(ctx.cmd_path, 9, "stop")
+            assert_.truthy(wait_exit(ctx.pid, 40), "control script did not exit cleanly")
+            local final = Util.parse_status(Util.read_file(ctx.status_path))
+            assert_.equal("stopped", final and final.state)
         end)
 
         os.remove(mp3_path)
