@@ -137,17 +137,28 @@ end)
 
 describe("Directory transport: a URL that looks like an option", function()
     for _, url in ipairs(HOSTILE) do
-        it("passes " .. url .. " to curl after --", function()
-            local dir = fakes({ "curl" })
+        it("rejects " .. url .. " before invoking curl", function()
+            local body, err
             local commands = capture(function()
-                Transport.new("curl"):get(url)
+                body, err = Transport.new("curl"):get(url)
             end)
-            assert_.len(1, commands)
-            run_with_path(dir, commands[1])
-            assert_positional(args_of(dir, "curl"), url, "curl")
-            os.execute("rm -rf " .. Util.shell_escape(dir))
+            assert_.nil_(body)
+            assert_.equal("unsupported protocol", err)
+            assert_.len(0, commands)
         end)
     end
+
+    it("passes a valid HTTP URL to curl after --", function()
+        local url = "https://example.com/playlist.pls"
+        local dir = fakes({ "curl" })
+        local commands = capture(function()
+            Transport.new("curl"):get(url)
+        end)
+        assert_.len(1, commands)
+        run_with_path(dir, commands[1])
+        assert_positional(args_of(dir, "curl"), url, "curl")
+        os.execute("rm -rf " .. Util.shell_escape(dir))
+    end)
 end)
 
 describe("GStreamer control script: a URL that looks like an option", function()

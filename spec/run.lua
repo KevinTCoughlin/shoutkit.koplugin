@@ -23,6 +23,7 @@ local specs = {
     "json_spec",
     "station_spec",
     "playlist_spec",
+    "transport_spec",
     "radiobrowser_spec",
     "config_spec",
     "player_spec",
