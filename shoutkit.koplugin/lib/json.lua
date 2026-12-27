@@ -76,14 +76,22 @@ local function parse_string(str, pos)
             i = stop + 6
             -- A high surrogate must be joined with the low one that follows,
             -- or non-BMP characters (emoji in station names, and there are
-            -- plenty) come out as mojibake.
-            if hex >= 0xD800 and hex <= 0xDBFF and str:sub(i, i + 1) == "\\u"
-                and str:sub(i + 2, i + 5):match("^%x%x%x%x$") then
-                local low = tonumber(str:sub(i + 2, i + 5), 16)
-                if low and low >= 0xDC00 and low <= 0xDFFF then
-                    hex = 0x10000 + (hex - 0xD800) * 0x400 + (low - 0xDC00)
-                    i = i + 6
+            -- plenty) come out as mojibake. An unpaired surrogate is not valid
+            -- UTF-8, so replace it with U+FFFD.
+            if hex >= 0xD800 and hex <= 0xDBFF then
+                if str:sub(i, i + 1) == "\\u" and str:sub(i + 2, i + 5):match("^%x%x%x%x$") then
+                    local low = tonumber(str:sub(i + 2, i + 5), 16)
+                    if low and low >= 0xDC00 and low <= 0xDFFF then
+                        hex = 0x10000 + (hex - 0xD800) * 0x400 + (low - 0xDC00)
+                        i = i + 6
+                    else
+                        hex = 0xFFFD
+                    end
+                else
+                    hex = 0xFFFD
                 end
+            elseif hex >= 0xDC00 and hex <= 0xDFFF then
+                hex = 0xFFFD
             end
             out[#out + 1] = utf8_encode(hex)
         else
