@@ -303,6 +303,7 @@ describe("GStreamer control script pause, resume, and seek", function()
             append_cmd(ctx.cmd_path, 2, "resume")
             s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 2 end)
             assert_.equal("buffering", s and s.state)
+            assert_.equal("", s.codec or "")
         end)
 
         os.remove(mp3_path)
