@@ -28,14 +28,23 @@ local function tmp_path()
     return (os.getenv("TMPDIR") or "/tmp") .. "/shoutkit-http-" .. tostring(math.random(1e9))
 end
 
+--- The lowercase scheme when `url` is http or https with a host, else nil.
+local function http_scheme(url)
+    if type(url) ~= "string" then return nil end
+    local scheme = url:match("^([Hh][Tt][Tt][Pp][Ss]?)://[^/%s]")
+    return scheme and scheme:lower() or nil
+end
+
 local CurlTransport = {}
 CurlTransport.__index = CurlTransport
 
 function CurlTransport:get(url, opts)
     opts = opts or {}
+    if not http_scheme(url) then return nil, "unsupported protocol" end
     local body_file = tmp_path()
     local parts = {
         "curl", "-sS", "-L",
+        "--proto", "'=http,https'", "--proto-redir", "'=http,https'",
         "--max-time", tostring(opts.timeout or DEFAULT_TIMEOUT),
         "-A", shell_escape(opts.user_agent or self.user_agent),
         "-o", shell_escape(body_file),
@@ -74,9 +83,11 @@ KoreaderTransport.__index = KoreaderTransport
 
 function KoreaderTransport:get(url, opts)
     opts = opts or {}
+    local scheme = http_scheme(url)
+    if not scheme then return nil, "unsupported protocol" end
     local ltn12 = require("ltn12")
     local socketutil = require("socketutil")
-    local client = url:match("^https:") and require("ssl.https") or require("socket.http")
+    local client = scheme == "https" and require("ssl.https") or require("socket.http")
 
     local headers = { ["User-Agent"] = opts.user_agent or self.user_agent }
     for name, value in pairs(opts.headers or {}) do headers[name] = value end
