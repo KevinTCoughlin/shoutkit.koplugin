@@ -175,7 +175,9 @@ local function parse_layer(raw, depth)
     local fields = split_fields(raw)
     if fields then
         for _, key in ipairs(COMBINED_KEYS) do
-            if fields[key] ~= nil then return parse_layer(fields[key], depth + 1) end
+            if fields[key] ~= nil and trim(fields[key]) ~= "" then
+                return parse_layer(fields[key], depth + 1)
+            end
         end
         if fields.title or fields.artist then
             local track = { title = trim(fields.title or ""), artist = trim(fields.artist or "") }
