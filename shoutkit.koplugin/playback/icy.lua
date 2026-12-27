@@ -109,6 +109,16 @@ local function split_fields(raw)
         local key = trim(raw:sub(cursor, equals - 1)):lower()
         if not key:find("^[%w_]+$") then return nil end
         cursor = equals + 1
+        -- Skip whitespace after `=` before inspecting an opening quote,
+        -- matching the whitespace already allowed before `=`.
+        while cursor <= length do
+            local byte = raw:byte(cursor)
+            if byte == 32 or (byte >= 9 and byte <= 13) then
+                cursor = cursor + 1
+            else
+                break
+            end
+        end
         local quote = raw:sub(cursor, cursor)
         if quote == "'" or quote == '"' then
             cursor = cursor + 1
