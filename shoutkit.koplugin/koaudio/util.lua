@@ -48,7 +48,11 @@ end
 -- anyone else even for a moment. For what must not be world-readable, such as
 -- a request header carrying a sign-in. Returns true, or false.
 function Util.write_private(path, content)
-    os.execute("umask 077 && : > " .. Util.shell_escape(path) .. " 2>/dev/null")
+    local escaped = Util.shell_escape(path)
+    -- Unlink first so a pre-existing world-readable file or symlink cannot
+    -- survive `: >` and expose the secret or redirect the write.
+    local res = os.execute("umask 077 && rm -f -- " .. escaped .. " 2>/dev/null && : > " .. escaped .. " 2>/dev/null")
+    if res ~= true and res ~= 0 then return false end
     local f = io.open(path, "wb")
     if not f then return false end
     local ok = f:write(content)
