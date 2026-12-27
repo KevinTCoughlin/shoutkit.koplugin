@@ -68,4 +68,12 @@ describe("Json.decode on hostile input", function()
         assert_.equal("table", type(value))
         assert_.nil_((Json.decode(string.rep("[", depth + 1) .. string.rep("]", depth + 1))))
     end)
+
+    it("rejects overflowing non-finite numbers instead of returning inf", function()
+        for _, bad in ipairs({ "1e999", "-1e999", "[1e999]" }) do
+            local value, err = Json.decode(bad)
+            assert_.nil_(value, "accepted " .. bad)
+            assert_.truthy(err, "missing error for " .. bad)
+        end
+    end)
 end)

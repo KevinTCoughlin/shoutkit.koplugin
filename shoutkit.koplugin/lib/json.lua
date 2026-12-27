@@ -152,7 +152,10 @@ parse_value = function(str, pos, depth)
     if str:sub(pos, pos + 4) == "false" then return false, pos + 5 end
     if str:sub(pos, pos + 3) == "null" then return nil, pos + 4 end
     local number, next_pos = str:match("^(%-?%d+%.?%d*[eE]?[-+]?%d*)()", pos)
-    if number and tonumber(number) then return tonumber(number), next_pos end
+    local parsed = number and tonumber(number)
+    if parsed and parsed == parsed and parsed ~= math.huge and parsed ~= -math.huge then
+        return parsed, next_pos
+    end
     return nil, pos, "unexpected character " .. string.format("%q", char) .. " at " .. pos
 end
 
