@@ -35,6 +35,15 @@ describe("Station.from_api", function()
         assert_.nil_(Station.from_api("not a table"))
     end)
 
+    it("rejects URLs without a host after the scheme", function()
+        for _, bad in ipairs({ "http://", "https://", "rtsp://", "http:///path", "http:// example.org" }) do
+            assert_.nil_(Station.stream_url(bad), "expected nil for " .. bad)
+            assert_.nil_(Station.from_api(record{ url_resolved = "", url = bad }), "expected drop for " .. bad)
+        end
+        assert_.equal("http://example.org/stream", Station.stream_url("http://example.org/stream"))
+        assert_.equal("http://example.org/a b", Station.stream_url("http://example.org/a b"))
+    end)
+
     it("splits and trims tags into a list", function()
         assert_.deep_equal({ "jazz", "smooth jazz", "blues" }, Station.from_api(record()).tags)
         assert_.deep_equal({}, Station.from_api(record{ tags = "" }).tags)
