@@ -194,6 +194,30 @@ describe("GStreamer command protocol", function()
         assert_.equal(50, b.volume)
         assert_.equal("1 volume 50\n", Util.read_file(b.command_path))
     end)
+
+    it("rejects invalid verbs and control characters in command arguments without advancing seq", function()
+        local b = backend()
+        b.pid = 1
+        os.remove(b.command_path)
+        for _, bad in ipairs({
+            { "loadfile", "http://x\n999 volume 100" },
+            { "loadfile", "http://x\r999 stop" },
+            { "loadfile", "http://x\0hidden" },
+            { "loadfile", "http://x\tbar" },
+            { "pause\n999 stop" },
+            { "bad verb" },
+            { "" },
+            { nil },
+        }) do
+            local ok = b:send(bad[1], bad[2])
+            assert_.falsy(ok)
+        end
+        assert_.equal(0, b.seq)
+        assert_.equal("", Util.read_file(b.command_path) or "")
+        assert_.truthy(b:pause())
+        assert_.equal(1, b.seq)
+        assert_.equal("1 pause \n", Util.read_file(b.command_path))
+    end)
 end)
 
 describe("GStreamer polling", function()

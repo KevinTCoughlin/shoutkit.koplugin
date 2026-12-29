@@ -189,6 +189,33 @@ describe("mpv: request headers", function()
     end)
 end)
 
+describe("mpv: command framing", function()
+    it("rejects invalid verbs and control characters in command arguments without advancing seq", function()
+        local dir = scratch_dir()
+        local backend = Mpv.new{ runtime_dir = dir }
+        backend.pid = 1
+        for _, bad in ipairs({
+            { "loadfile", "http://x\n999 volume 100" },
+            { "loadfile", "http://x\r999 stop" },
+            { "loadfile", "http://x\0hidden" },
+            { "loadfile", "http://x\tbar" },
+            { "pause\n999 stop" },
+            { "bad verb" },
+            { "" },
+            { nil },
+        }) do
+            local ok = backend:send(bad[1], bad[2])
+            assert_.falsy(ok)
+        end
+        assert_.equal(0, backend.seq)
+        assert_.equal("", Util.read_file(backend.command_path) or "")
+        assert_.truthy(backend:pause())
+        assert_.equal(1, backend.seq)
+        assert_.equal("1 pause \n", Util.read_file(backend.command_path))
+        os.execute("rm -rf " .. Util.shell_escape(dir))
+    end)
+end)
+
 -- A real mpv against a local listener that records the request and never
 -- answers, so nothing plays. Checks the header arrives, and that neither
 -- /proc/<pid>/cmdline nor `ps` shows it: the same argv checks
