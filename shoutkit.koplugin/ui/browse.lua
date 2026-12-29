@@ -286,11 +286,16 @@ function Browse:browse_by_country()
         end
         self:_show_menu(_("Countries"), items, function(item)
             self:_fetch(_("Loading stations…"), function()
-                return self.directory:search{
-                    countrycode = item.code,
+                local params = {
                     order = "votes",
                     limit = self.config:get("result_limit"),
                 }
+                if item.code and item.code ~= "" then
+                    params.countrycode = item.code
+                else
+                    params.country = item.text
+                end
+                return self.directory:search(params)
             end, function(stations)
                 self:_show_stations(item.text, stations)
             end)
