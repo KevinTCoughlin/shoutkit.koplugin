@@ -250,6 +250,32 @@ describe("RadioBrowser with an unexpected response shape", function()
         local found = pcall(directory.search, directory, {})
         assert_.truthy(found)
     end)
+
+    it("ignores mirror rows whose name is not a valid hostname", function()
+        local directory = RadioBrowser.new{
+            transport = fake_transport{
+                ["all.api.radio-browser.info"] =
+                    '[{"name":"evil.example/steal?x=#"},' ..
+                    '{"name":"user@evil.example"},' ..
+                    '{"name":"evil.example:8443"},' ..
+                    '{"name":"bad host\\r\\n"},' ..
+                    '{"name":"-bad.example"},' ..
+                    '{"name":"bad..example"},' ..
+                    '{"name":"de1.api.radio-browser.info"}]',
+                ["/json/stations/search"] = STATION_JSON,
+            },
+        }
+        local mirrors = directory:mirrors()
+        assert_.len(1, mirrors)
+        assert_.equal("de1.api.radio-browser.info", mirrors[1])
+
+        local all_bad = RadioBrowser.new{
+            transport = fake_transport{
+                ["all.api.radio-browser.info"] = '[{"name":"evil.example/steal?x=#"}]',
+            },
+        }
+        assert_.equal("all.api.radio-browser.info", all_bad:mirrors()[1])
+    end)
 end)
 
 describe("RadioBrowser:vote", function()

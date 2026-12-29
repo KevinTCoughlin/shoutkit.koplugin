@@ -73,6 +73,21 @@ local function shuffle(list)
     return list
 end
 
+--- True when `name` is a bare DNS hostname safe to put after `https://`.
+-- Discovery is a public endpoint, so a row carrying `/`, `?`, `#`, `@`, `:`,
+-- whitespace or control characters must not steer requests to another host or path.
+local function is_mirror_host(name)
+    if type(name) ~= "string" or name == "" or #name > 253 then return false end
+    if name:find("..", 1, true) then return false end
+    for label in (name .. "."):gmatch("([^.]*)%.") do
+        if label == "" or #label > 63 then return false end
+        if not label:match("^[%w][%w%-]*[%w]$") and not label:match("^[%w]$") then
+            return false
+        end
+    end
+    return true
+end
+
 function RadioBrowser.new(opts)
     opts = opts or {}
     local user_agent = opts.user_agent or "shoutkit.koplugin/0.1.0"
@@ -106,7 +121,7 @@ function RadioBrowser:mirrors()
         for _, server in ipairs(servers) do
             -- Each mirror appears once per address family; we want hostnames.
             local name = type(server) == "table" and server.name
-            if type(name) == "string" and name ~= "" and not seen[name] then
+            if is_mirror_host(name) and not seen[name] then
                 seen[name] = true
                 names[#names + 1] = name
             end
