@@ -503,6 +503,7 @@ apply_command() {
             write_status
             ;;
         loadfile)
+            [ -n "$arg" ] || return 0
             URL="$arg"
             CODEC=""
             restart_at 0
@@ -519,6 +520,7 @@ read_commands() {
         case "$seq" in
             ''|*[!0-9]*) continue ;;
         esac
+        seq=$(normalize_int "$seq") || continue
         if [ "$seq" -gt "$SEQ" ]; then
             SEQ="$seq"
             apply_command "$verb" "${arg:-}"
