@@ -94,6 +94,18 @@ describe("Player transport controls", function()
         assert_.equal(0, backend.volume)
     end)
 
+    it("ignores non-finite volume values without poisoning state or calling the backend", function()
+        local player, backend = player_with()
+        assert_.equal(42, player:set_volume(42))
+        assert_.equal(42, player:set_volume(0 / 0))
+        assert_.equal(42, player:set_volume(math.huge))
+        assert_.equal(42, player:set_volume(-math.huge))
+        assert_.equal(42, player:set_volume("nan"))
+        assert_.equal(42, player:set_volume("abc"))
+        assert_.equal(42, player.volume)
+        assert_.equal(42, backend.volume)
+    end)
+
     it("refuses to seek a live stream", function()
         local player = player_with()
         player:play{ url = "http://x/s", kind = "stream" }
@@ -270,6 +282,64 @@ describe("mpv control script status file", function()
         assert_.equal("90", status.elapsed)
         assert_.equal("4", status.seq)
     end)
+
+    it("clamps volume and ignores non-finite volume, seek and seek_to commands", function()
+        local path = package.path:match("([^;]*)%?%.lua")
+        local script = assert(loadfile(path .. "koaudio/backends/mpv_control.lua"))
+        local status_path, command_path = os.tmpname(), os.tmpname()
+        local properties = { volume = 50, speed = 1 }
+        local seeks = {}
+        local timers = {}
+        local mp = {
+            get_property_native = function() return {} end,
+            get_property_bool = function(name) return properties[name] == true end,
+            get_property = function(name) return properties[name] end,
+            get_property_number = function(name) return properties[name] end,
+            set_property_bool = function(name, value) properties[name] = value end,
+            set_property_number = function(name, value) properties[name] = value end,
+            commandv = function(cmd, amount, mode)
+                if cmd == "seek" then seeks[#seeks + 1] = { amount, mode } end
+            end,
+            observe_property = function() end,
+            add_periodic_timer = function(_, fn) timers[#timers + 1] = fn end,
+            register_event = function() end,
+        }
+        setfenv(script, setmetatable({
+            mp = mp,
+            os = setmetatable({
+                getenv = function(name)
+                    if name == "KOAUDIO_STATUS" then return status_path end
+                    if name == "KOAUDIO_COMMAND" then return command_path end
+                end,
+            }, { __index = os }),
+        }, { __index = _G }))
+        script()
+        local handle = assert(io.open(command_path, "w"))
+        handle:write(table.concat({
+            "1 volume nan",
+            "2 volume inf",
+            "3 volume -inf",
+            "4 volume 150",
+            "5 volume -10",
+            "6 seek nan",
+            "7 seek inf",
+            "8 seek -inf",
+            "9 seek_to nan",
+            "10 seek_to inf",
+            "11 seek 15",
+            "12 seek_to 30",
+        }, "\n") .. "\n")
+        handle:close()
+        timers[2]()
+        os.remove(command_path)
+        os.remove(status_path)
+        assert_.equal(0, properties.volume)
+        assert_.len(2, seeks)
+        assert_.equal("15", seeks[1][1])
+        assert_.equal("relative", seeks[1][2])
+        assert_.equal("30", seeks[2][1])
+        assert_.equal("absolute", seeks[2][2])
+    end)
 end)
 
 describe("Player playback speed", function()
@@ -424,5 +494,53 @@ describe("Player playback speed", function()
         os.execute("rm -rf '" .. dir .. "'")
         assert(ok_play, err)
         assert_.contains(commands[1], "KOAUDIO_KIND=stream")
+    end)
+
+    it("mpv rejects non-finite volume, speed and seek args and sanitizes play opts", function()
+        local Mpv = require("koaudio.backends.mpv")
+        local dir = os.tmpname()
+        os.remove(dir)
+        os.execute("mkdir -p '" .. dir .. "'")
+        local backend = Mpv.new{ runtime_dir = dir, volume = 55 }
+        backend.pid = "no-process"
+        assert_.falsy(backend:set_volume(0 / 0))
+        assert_.falsy(backend:set_volume(math.huge))
+        assert_.falsy(backend:set_volume(-math.huge))
+        assert_.falsy(backend:set_speed(0 / 0))
+        assert_.falsy(backend:set_speed(math.huge))
+        assert_.falsy(backend:set_speed(-math.huge))
+        assert_.falsy(backend:seek(0 / 0))
+        assert_.falsy(backend:seek(math.huge))
+        assert_.falsy(backend:seek(-math.huge))
+        assert_.falsy(backend:seek_to(0 / 0))
+        assert_.falsy(backend:seek_to(math.huge))
+        assert_.falsy(backend:seek_to(-math.huge))
+        assert_.equal(55, backend.volume)
+        assert_.equal(1, backend.speed)
+        assert_.equal("", Util.read_file(backend.command_path) or "")
+
+        local real_execute, commands = os.execute, {}
+        os.execute = function(cmd)
+            if cmd:find("^sh %-c ") then
+                commands[#commands + 1] = cmd
+                local f = io.open(backend.pid_path, "w")
+                f:write("12345\n")
+                f:close()
+            end
+            return 0
+        end
+        local ok_play, err = pcall(function()
+            backend.pid = nil
+            assert_.truthy(backend:play({ url = "file:///ep.mp3", kind = "file" },
+                { volume = 0 / 0, speed = 0 / 0 }))
+            assert_.equal(55, backend.volume)
+            assert_.equal(1, backend.speed)
+            backend.pid = nil
+        end)
+        os.execute = real_execute
+        os.execute("rm -rf '" .. dir .. "'")
+        assert(ok_play, err)
+        assert_.contains(commands[1], "--volume=55")
+        assert_.contains(commands[1], "--speed=1.000")
     end)
 end)

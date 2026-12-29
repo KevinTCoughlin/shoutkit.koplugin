@@ -273,6 +273,14 @@ function GstBackend:reap_orphans()
     os.execute("pkill -f 'gst-launch-1.0 .*koaudio' 2>/dev/null")
 end
 
+local function finite_number(value)
+    value = tonumber(value)
+    if not value or value ~= value or value == math.huge or value == -math.huge then
+        return nil
+    end
+    return value
+end
+
 function GstBackend:play(item, opts)
     if not item or not item.url or item.url == "" then
         return false, "no URL"
@@ -308,8 +316,9 @@ function GstBackend:play(item, opts)
     os.remove(self.status_path)
     self.seq = 0
 
-    local volume = Util.clamp(tonumber(opts.volume or self.volume) or 70, 0, 100)
-    local start_at = math.floor(tonumber(item.position or 0) or 0)
+    local volume = Util.clamp(finite_number(opts.volume) or finite_number(self.volume) or 70, 0, 100)
+    local start_at = math.floor(finite_number(item.position) or 0)
+    if start_at < 0 then start_at = 0 end
 
     local cmd = string.format(
         "KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s KOAUDIO_LOG=%s KOAUDIO_URL=%s "
@@ -358,14 +367,6 @@ end
 
 function GstBackend:pause() return self:send("pause") end
 function GstBackend:resume() return self:send("resume") end
-
-local function finite_number(value)
-    value = tonumber(value)
-    if not value or value ~= value or value == math.huge or value == -math.huge then
-        return nil
-    end
-    return value
-end
 
 --- Accepted and recorded, but it cannot take effect until the pipeline is next
 -- built. Saying so beats a silent no-op.
