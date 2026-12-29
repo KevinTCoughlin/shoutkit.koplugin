@@ -90,16 +90,45 @@ if [ -n "${KOAUDIO_SNIFF:-}" ]; then
     sniff_filter
 fi
 
+# Prints a canonical base-10 signed integer (optional "-", leading zeros
+# stripped, max 10 digits), or returns 1 for anything else (empty, non-digits,
+# "nan", "inf", etc.). Avoids dash/bash arithmetic crashes under `set -u` and
+# leading-zero octal traps like "08".
+normalize_int() {
+    case "${1:-}" in
+        ''|'-') return 1 ;;
+        -*) _sign="-"; _val="${1#-}" ;;
+        *) _sign=""; _val="$1" ;;
+    esac
+    case "$_val" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    while [ "${#_val}" -gt 1 ]; do
+        case "$_val" in
+            0*) _val="${_val#0}" ;;
+            *) break ;;
+        esac
+    done
+    [ "${#_val}" -le 10 ] || return 1
+    [ "$_val" = "0" ] && _sign=""
+    printf '%s%s\n' "$_sign" "$_val"
+}
+
 STATUS="${KOAUDIO_STATUS:?}"
 COMMAND="${KOAUDIO_COMMAND:?}"
 LOG="${KOAUDIO_LOG:-/dev/null}"
 URL="${KOAUDIO_URL:?}"
 KIND="${KOAUDIO_KIND:-stream}"
 SINK="${KOAUDIO_SINK:-autoaudiosink}"
-VOLUME="${KOAUDIO_VOLUME:-70}"
+VOLUME=$(normalize_int "${KOAUDIO_VOLUME:-70}") || VOLUME=70
+if [ "$VOLUME" -lt 0 ]; then VOLUME=0
+elif [ "$VOLUME" -gt 100 ]; then VOLUME=100
+fi
 FETCH="${KOAUDIO_FETCH:-none}"
-START="${KOAUDIO_START:-0}"
-BYTE_RATE="${KOAUDIO_BYTE_RATE:-0}"
+START=$(normalize_int "${KOAUDIO_START:-0}") || START=0
+[ "$START" -lt 0 ] && START=0
+BYTE_RATE=$(normalize_int "${KOAUDIO_BYTE_RATE:-0}") || BYTE_RATE=0
+[ "$BYTE_RATE" -lt 0 ] && BYTE_RATE=0
 
 SEQ=0               # highest command sequence number applied
 GST_PID=""          # the pipeline, or the fetch|pipeline shell
@@ -175,7 +204,7 @@ decode_chain() {
 
 gst_volume() {
     # GStreamer's volume element takes a linear 0.0-1.0 multiplier.
-    awk "BEGIN { printf \"%.3f\", $VOLUME / 100 }" 2>/dev/null || echo 1.0
+    awk -v vol="$VOLUME" 'BEGIN { printf "%.3f", vol / 100 }' 2>/dev/null || echo 1.0
 }
 
 # setsid puts the pipeline in its own process group, which is what makes a
@@ -344,30 +373,6 @@ current_position() {
     else
         echo "$OFFSET"
     fi
-}
-
-# Prints a canonical base-10 signed integer (optional "-", leading zeros
-# stripped, max 10 digits), or returns 1 for anything else (empty, non-digits,
-# "nan", "inf", etc.). Avoids dash/bash arithmetic crashes under `set -u` and
-# leading-zero octal traps like "08".
-normalize_int() {
-    case "${1:-}" in
-        ''|'-') return 1 ;;
-        -*) _sign="-"; _val="${1#-}" ;;
-        *) _sign=""; _val="$1" ;;
-    esac
-    case "$_val" in
-        ''|*[!0-9]*) return 1 ;;
-    esac
-    while [ "${#_val}" -gt 1 ]; do
-        case "$_val" in
-            0*) _val="${_val#0}" ;;
-            *) break ;;
-        esac
-    done
-    [ "${#_val}" -le 10 ] || return 1
-    [ "$_val" = "0" ] && _sign=""
-    printf '%s%s\n' "$_sign" "$_val"
 }
 
 restart_at() {
