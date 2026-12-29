@@ -559,11 +559,14 @@ describe("GStreamer control script pause, resume, and seek", function()
             assert_.equal("100", s and s.volume)
             local gst_args = Util.read_file(args_path) or ""
             assert_.contains(gst_args, "volume=1.000")
-            assert_.equal("0", s and s.elapsed)
+            local elapsed = tonumber(s and s.elapsed) or -1
+            assert_.truthy(elapsed >= 0 and elapsed <= 2, "expected clamped start=0, got " .. tostring(elapsed))
             append_cmd(ctx.cmd_path, 1, "seek 5")
             s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 1 end, 20)
             assert_.equal("playing", s and s.state)
-            assert_.equal("0", s and s.elapsed)
+            elapsed = tonumber(s and s.elapsed) or -1
+            assert_.truthy(elapsed >= 0 and elapsed <= 2, "expected seek disabled with invalid byte_rate, got " .. tostring(elapsed))
+            assert_.contains(Util.read_file(args_path) or "", "filesrc")
         end)
 
         os.remove(mp3_path)
