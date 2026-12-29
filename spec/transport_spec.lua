@@ -175,4 +175,131 @@ describe("Transport protocol restrictions", function()
         end
         if not ok then error(err, 0) end
     end)
+
+    it("rejects control chars and whitespace in URLs in both transports", function()
+        local bad_urls = {
+            "https://example.com/a\r\nInjected: 1",
+            "https://example.com/a\nb",
+            "https://example.com/a\0b",
+            "https://example.com/a b",
+            "http://example.com/\tfoo",
+        }
+        local curl = Transport.new("curl", { user_agent = "test/1.0" })
+        local real_popen = io.popen
+        local called = false
+        io.popen = function()
+            called = true
+            return nil
+        end
+        local ok, err = pcall(function()
+            for _, url in ipairs(bad_urls) do
+                local body, get_err = curl:get(url)
+                assert_.nil_(body)
+                assert_.equal("unsupported protocol", get_err)
+            end
+            assert_.falsy(called, "curl must not be spawned for URLs with control chars or whitespace")
+        end)
+        io.popen = real_popen
+        if not ok then error(err, 0) end
+
+        local saved_loaded, saved_preload = {}, {}
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            saved_loaded[name] = package.loaded[name]
+            saved_preload[name] = package.preload[name]
+            package.loaded[name] = nil
+        end
+        local requested = false
+        package.preload["ltn12"] = function()
+            return { sink = { table = function() return function() return 1 end end } }
+        end
+        package.preload["socketutil"] = function()
+            return { set_timeout = function() end, reset_timeout = function() end }
+        end
+        package.preload["ssl.https"] = function()
+            return { request = function() requested = true; return 1, 200 end }
+        end
+        package.preload["socket.http"] = function()
+            return { request = function() requested = true; return 1, 200 end }
+        end
+        local ko_ok, ko_err = pcall(function()
+            local client = Transport.new("koreader", { user_agent = "test/1.0" })
+            for _, url in ipairs(bad_urls) do
+                local body, get_err = client:get(url)
+                assert_.nil_(body)
+                assert_.equal("unsupported protocol", get_err)
+            end
+            assert_.falsy(requested, "koreader transport must not request URLs with control chars or whitespace")
+        end)
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            package.loaded[name] = saved_loaded[name]
+            package.preload[name] = saved_preload[name]
+        end
+        if not ko_ok then error(ko_err, 0) end
+    end)
+
+    it("rejects unsafe or non-finite timeouts and invalid headers without spawning curl", function()
+        local curl = Transport.new("curl", { user_agent = "test/1.0" })
+        local real_popen = io.popen
+        local called = false
+        io.popen = function()
+            called = true
+            return nil
+        end
+        local ok, err = pcall(function()
+            for _, bad_timeout in ipairs({ "10; echo pwned", "inf", "nan", 0, -5, 0 / 0, math.huge, {} }) do
+                local body, get_err = curl:get("https://example.com/stream.pls", { timeout = bad_timeout })
+                assert_.nil_(body)
+                assert_.equal("invalid timeout", get_err)
+            end
+            for _, bad_headers in ipairs({
+                { ["X-Test\r\nInjected"] = "1" },
+                { ["X-Test"] = "ok\r\nInjected: 1" },
+                { ["X-Test"] = "ok\0nul" },
+                { [""] = "1" },
+                { ["Bad Name"] = "1" },
+            }) do
+                local body, get_err = curl:get("https://example.com/stream.pls", { headers = bad_headers })
+                assert_.nil_(body)
+                assert_.equal("invalid header", get_err)
+            end
+            assert_.falsy(called, "curl must not be spawned for invalid timeout or header")
+        end)
+        io.popen = real_popen
+        if not ok then error(err, 0) end
+
+        local saved_loaded, saved_preload = {}, {}
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            saved_loaded[name] = package.loaded[name]
+            saved_preload[name] = package.preload[name]
+            package.loaded[name] = nil
+        end
+        local requested = false
+        package.preload["ltn12"] = function()
+            return { sink = { table = function() return function() return 1 end end } }
+        end
+        package.preload["socketutil"] = function()
+            return { set_timeout = function() end, reset_timeout = function() end }
+        end
+        package.preload["ssl.https"] = function()
+            return { request = function() requested = true; return 1, 200 end }
+        end
+        package.preload["socket.http"] = function()
+            return { request = function() requested = true; return 1, 200 end }
+        end
+        local ko_ok, ko_err = pcall(function()
+            local client = Transport.new("koreader", { user_agent = "test/1.0" })
+            local body, get_err = client:get("https://example.com/stream.pls", { timeout = 0 / 0 })
+            assert_.nil_(body)
+            assert_.equal("invalid timeout", get_err)
+            body, get_err = client:get("https://example.com/stream.pls", { headers = { ["X-Test"] = "a\r\nb: c" } })
+            assert_.nil_(body)
+            assert_.equal("invalid header", get_err)
+            assert_.falsy(requested)
+        end)
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            package.loaded[name] = saved_loaded[name]
+            package.preload[name] = saved_preload[name]
+        end
+        if not ko_ok then error(ko_err, 0) end
+    end)
 end)
