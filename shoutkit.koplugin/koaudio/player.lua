@@ -35,6 +35,14 @@ Player.STATES = {
 Player.SPEED_MIN = 0.25
 Player.SPEED_MAX = 4
 
+local function finite_number(value)
+    value = tonumber(value)
+    if not value or value ~= value or value == math.huge or value == -math.huge then
+        return nil
+    end
+    return value
+end
+
 function Player.new(opts)
     opts = opts or {}
 
@@ -45,6 +53,15 @@ function Player.new(opts)
         backend_module, backend_name, rejections = Detect.select(opts)
     end
 
+    local volume = finite_number(opts.volume)
+    if not volume then
+        volume = 70
+    elseif volume < 0 then
+        volume = 0
+    elseif volume > 100 then
+        volume = 100
+    end
+
     local self = setmetatable({
         backend = opts.backend_instance,
         backend_module = backend_module,
@@ -53,7 +70,7 @@ function Player.new(opts)
         state = "stopped",
         item = nil,
         status = {},
-        volume = opts.volume or 70,
+        volume = volume,
         speed = Player.normalize_speed(opts.speed) or 1,
         listeners = {},
     }, Player)
@@ -173,7 +190,8 @@ function Player:toggle()
 end
 
 function Player:set_volume(level)
-    level = tonumber(level) or self.volume
+    level = finite_number(level)
+    if not level then return self.volume end
     if level < 0 then level = 0 elseif level > 100 then level = 100 end
     self.volume = level
     if self.backend and self.backend.set_volume then

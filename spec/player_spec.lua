@@ -94,6 +94,61 @@ describe("Player transport controls", function()
         assert_.equal(0, backend.volume)
     end)
 
+    it("ignores NaN and infinite volume without poisoning state or forwarding it", function()
+        local player, backend = player_with()
+        assert_.equal(55, player:set_volume(55))
+        assert_.equal(55, player:set_volume(0 / 0))
+        assert_.equal(55, player:set_volume(math.huge))
+        assert_.equal(55, player:set_volume(-math.huge))
+        assert_.equal(55, player.volume)
+        assert_.equal(55, backend.volume)
+        assert_.equal(70, Player.new{ backend_instance = NullBackend.new{}, volume = 0 / 0 }.volume)
+    end)
+
+    it("refuses NaN and infinite volume, speed, and seek in the mpv backend", function()
+        local Mpv = require("koaudio.backends.mpv")
+        local Util = require("koaudio.util")
+        local dir = os.tmpname()
+        os.remove(dir)
+        os.execute("mkdir -p '" .. dir .. "'")
+        local backend = Mpv.new{ runtime_dir = dir, volume = 60 }
+        backend.pid = "no-process"
+        local ok, err = pcall(function()
+            assert_.falsy(backend:set_volume(0 / 0))
+            assert_.falsy(backend:set_volume(math.huge))
+            assert_.falsy(backend:set_volume(-math.huge))
+            assert_.falsy(backend:set_speed(0 / 0))
+            assert_.falsy(backend:set_speed(math.huge))
+            assert_.falsy(backend:seek(0 / 0))
+            assert_.falsy(backend:seek(math.huge))
+            assert_.falsy(backend:seek_to(0 / 0))
+            assert_.falsy(backend:seek_to(-math.huge))
+            assert_.equal(60, backend.volume)
+            assert_.equal(1, backend.speed)
+            assert_.nil_(Util.read_file(backend.command_path))
+
+            local real_execute, commands = os.execute, {}
+            os.execute = function(cmd)
+                commands[#commands + 1] = cmd
+                local f = io.open(backend.pid_path, "w")
+                f:write("12345\n")
+                f:close()
+                return 0
+            end
+            local ok_play, play_err = pcall(function()
+                backend.pid = nil
+                assert_.truthy(backend:play({ url = "file:///ep.mp3", kind = "file" }, { volume = 0 / 0, speed = 0 / 0 }))
+                backend.pid = nil
+            end)
+            os.execute = real_execute
+            assert(ok_play, play_err)
+            assert_.contains(commands[1], "--volume=60")
+            assert_.contains(commands[1], "--speed=1.000")
+        end)
+        os.execute("rm -rf '" .. dir .. "'")
+        if not ok then error(err, 0) end
+    end)
+
     it("refuses to seek a live stream", function()
         local player = player_with()
         player:play{ url = "http://x/s", kind = "stream" }
