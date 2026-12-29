@@ -69,6 +69,11 @@ local function parse_timeout(value)
     return n
 end
 
+--- True when `value` is a string header value without CR, LF, or NUL bytes.
+local function valid_header_value(value)
+    return type(value) == "string" and not value:find("[\r\n%z]")
+end
+
 --- True when `headers` is nil or contains only valid HTTP token names and
 -- values without CR, LF, or NUL bytes.
 local function valid_headers(headers)
@@ -78,7 +83,7 @@ local function valid_headers(headers)
         if type(name) ~= "string" or not name:match("^[%w!#$%%&'*+%-.^_`|~]+$") then
             return false
         end
-        if type(value) ~= "string" or value:find("[\r\n%z]") then
+        if not valid_header_value(value) then
             return false
         end
     end
@@ -94,13 +99,16 @@ function CurlTransport:get(url, opts)
     local timeout = parse_timeout(opts.timeout)
     if not timeout then return nil, "invalid timeout" end
     if not valid_headers(opts.headers) then return nil, "invalid header" end
+    local user_agent = opts.user_agent
+    if user_agent == nil then user_agent = self.user_agent end
+    if not valid_header_value(user_agent) then return nil, "invalid header" end
     local body_file = create_tmp_file()
     if not body_file then return nil, "cannot create temp file" end
     local parts = {
         "curl", "-sS", "-L",
         "--proto", "'=http,https'", "--proto-redir", "'=http,https'",
         "--max-time", tostring(timeout),
-        "-A", shell_escape(opts.user_agent or self.user_agent),
+        "-A", shell_escape(user_agent),
         "-o", shell_escape(body_file),
         "-w", "'%{http_code}'",
     }
@@ -142,11 +150,14 @@ function KoreaderTransport:get(url, opts)
     local timeout = parse_timeout(opts.timeout)
     if not timeout then return nil, "invalid timeout" end
     if not valid_headers(opts.headers) then return nil, "invalid header" end
+    local user_agent = opts.user_agent
+    if user_agent == nil then user_agent = self.user_agent end
+    if not valid_header_value(user_agent) then return nil, "invalid header" end
     local ltn12 = require("ltn12")
     local socketutil = require("socketutil")
     local client = scheme == "https" and require("ssl.https") or require("socket.http")
 
-    local headers = { ["User-Agent"] = opts.user_agent or self.user_agent }
+    local headers = { ["User-Agent"] = user_agent }
     for name, value in pairs(opts.headers or {}) do headers[name] = value end
 
     local sink = {}
