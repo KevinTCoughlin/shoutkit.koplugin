@@ -94,6 +94,18 @@ describe("Player transport controls", function()
         assert_.equal(0, backend.volume)
     end)
 
+    it("ignores non-finite and non-numeric volume without poisoning state", function()
+        local player, backend = player_with({}, { volume = 50 })
+        for _, bad in ipairs({ 0 / 0, math.huge, -math.huge, "loud" }) do
+            assert_.equal(50, player:set_volume(bad))
+            assert_.equal(50, player.volume)
+            assert_.equal(70, backend.volume)
+        end
+        assert_.equal(70, Player.new{ backend_instance = NullBackend.new{}, volume = 0 / 0 }.volume)
+        assert_.equal(100, Player.new{ backend_instance = NullBackend.new{}, volume = 150 }.volume)
+        assert_.equal(0, Player.new{ backend_instance = NullBackend.new{}, volume = -5 }.volume)
+    end)
+
     it("refuses to seek a live stream", function()
         local player = player_with()
         player:play{ url = "http://x/s", kind = "stream" }
@@ -400,6 +412,54 @@ describe("Player playback speed", function()
         assert_.contains(commands[1], "--audio-pitch-correction=yes")
         assert_.contains(commands[1], "KOAUDIO_KIND=file")
         assert_.contains(commands[2], "--speed=4.000")
+    end)
+
+    it("mpv refuses non-finite volume and speed values", function()
+        local Mpv = require("koaudio.backends.mpv")
+        local dir = os.tmpname()
+        os.remove(dir)
+        os.execute("mkdir -p '" .. dir .. "'")
+        local backend = Mpv.new{ runtime_dir = dir, volume = 0 / 0 }
+        assert_.equal(70, backend.volume)
+        backend.pid = "no-process"
+        local ok_v = backend:set_volume(0 / 0)
+        assert_.falsy(ok_v)
+        assert_.equal(70, backend.volume)
+        local ok_s = backend:set_speed(0 / 0)
+        assert_.falsy(ok_s)
+        assert_.equal(1, backend.speed)
+        assert_.falsy(backend:set_volume(math.huge))
+        assert_.falsy(backend:set_speed(-math.huge))
+        local text = Util.read_file(backend.command_path)
+        os.execute("rm -rf '" .. dir .. "'")
+        assert_.nil_(text)
+    end)
+
+    it("mpv falls back to finite volume and speed in play()", function()
+        local Mpv = require("koaudio.backends.mpv")
+        local dir = os.tmpname()
+        os.remove(dir)
+        os.execute("mkdir -p '" .. dir .. "'")
+        local backend = Mpv.new{ runtime_dir = dir }
+        local real_execute, commands = os.execute, {}
+        os.execute = function(cmd)
+            commands[#commands + 1] = cmd
+            local f = io.open(backend.pid_path, "w")
+            f:write("12345\n")
+            f:close()
+            return 0
+        end
+        local ok_play, err = pcall(function()
+            assert_.truthy(backend:play({ url = "file:///ep.mp3", kind = "file" }, { volume = 0 / 0, speed = 0 / 0 }))
+            assert_.equal(70, backend.volume)
+            assert_.equal(1, backend.speed)
+            backend.pid = nil
+        end)
+        os.execute = real_execute
+        os.execute("rm -rf '" .. dir .. "'")
+        assert(ok_play, err)
+        assert_.contains(commands[1], "--volume=70")
+        assert_.contains(commands[1], "--speed=1.000")
     end)
 
     it("mpv passes KOAUDIO_KIND=stream for live streams", function()
