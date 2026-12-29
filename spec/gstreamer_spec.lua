@@ -809,4 +809,36 @@ describe("GStreamer control script pause, resume, and seek", function()
 
         os.remove(args_path)
     end)
+
+    it("ignores overflowing command sequence numbers and empty loadfile args", function()
+        local mp3_path = scratch_dir() .. "/ctl-seq-loadfile.mp3"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+
+        with_control("file-seq-loadfile", {
+            kind = "file",
+            url = mp3_path,
+            volume = "70",
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+
+            append_cmd(ctx.cmd_path, "99999999999999999999", "volume 10")
+            append_cmd(ctx.cmd_path, 1, "volume 33")
+            s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 1 end, 25)
+            assert_.equal("33", s and s.volume)
+            local log = Util.read_file(ctx.dir .. "/ctl.log") or ""
+            assert_.falsy(log:find("integer expression expected", 1, true)
+                or log:find("Illegal number", 1, true),
+                "overflowing seq must not produce shell comparison errors: " .. log)
+
+            append_cmd(ctx.cmd_path, 2, "loadfile ")
+            s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 2 end, 25)
+            assert_.equal("playing", s and s.state)
+            assert_.equal("33", s and s.volume)
+        end)
+
+        os.remove(mp3_path)
+    end)
 end)
