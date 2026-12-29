@@ -331,6 +331,35 @@ describe("Browsing with a backend that plays MP3 only", function()
         Browse.new{ directory = {}, config = Config.new(), on_play = function() end }:_show_stations("jazz", list)
         assert_.len(4, UI:last("Menu").item_table)
     end)
+
+    it("searches by country name when a country entry has no ISO code", function()
+        UI:reset()
+        local captured
+        local directory = {
+            countries = function()
+                return { { name = "Unknownland", code = nil, count = 3 }, { name = "France", code = "FR", count = 10 } }
+            end,
+            search = function(_self, opts)
+                captured = opts
+                return { station("a", "MP3") }
+            end,
+        }
+        local b = Browse.new{
+            directory = directory, config = Config.new(), accepts = MP3,
+            on_play = function() end,
+        }
+        b:browse_by_country()
+        local menu = UI:last("Menu")
+        menu.onMenuSelect(menu, menu.item_table[1])
+        assert_.truthy(captured, "expected directory:search to be called")
+        assert_.nil_(captured.countrycode)
+        assert_.equal("Unknownland", captured.country)
+
+        captured = nil
+        menu.onMenuSelect(menu, menu.item_table[2])
+        assert_.equal("FR", captured.countrycode)
+        assert_.nil_(captured.country)
+    end)
 end)
 
 describe("The MediaTek Bluetooth warning", function()
