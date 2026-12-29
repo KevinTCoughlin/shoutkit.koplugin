@@ -50,11 +50,39 @@ local function create_tmp_file()
     return nil
 end
 
---- The lowercase scheme when `url` is http or https with a host, else nil.
+--- The lowercase scheme when `url` is http or https with a host and no control
+-- characters or whitespace, else nil.
 local function http_scheme(url)
     if type(url) ~= "string" then return nil end
+    if url:find("[%c%s]") then return nil end
     local scheme = url:match("^([Hh][Tt][Tt][Pp][Ss]?)://[^/%s]")
     return scheme and scheme:lower() or nil
+end
+
+--- A finite positive timeout in seconds, or nil for anything invalid (including
+-- strings that could inject shell tokens into curl's command line).
+local function parse_timeout(value)
+    if value == nil then return DEFAULT_TIMEOUT end
+    if type(value) ~= "number" and type(value) ~= "string" then return nil end
+    local n = tonumber(value)
+    if not n or n ~= n or n <= 0 or n == math.huge then return nil end
+    return n
+end
+
+--- True when `headers` is nil or contains only valid HTTP token names and
+-- values without CR, LF, or NUL bytes.
+local function valid_headers(headers)
+    if headers == nil then return true end
+    if type(headers) ~= "table" then return false end
+    for name, value in pairs(headers) do
+        if type(name) ~= "string" or not name:match("^[%w!#$%%&'*+%-.^_`|~]+$") then
+            return false
+        end
+        if type(value) ~= "string" or value:find("[\r\n%z]") then
+            return false
+        end
+    end
+    return true
 end
 
 local CurlTransport = {}
@@ -63,12 +91,15 @@ CurlTransport.__index = CurlTransport
 function CurlTransport:get(url, opts)
     opts = opts or {}
     if not http_scheme(url) then return nil, "unsupported protocol" end
+    local timeout = parse_timeout(opts.timeout)
+    if not timeout then return nil, "invalid timeout" end
+    if not valid_headers(opts.headers) then return nil, "invalid header" end
     local body_file = create_tmp_file()
     if not body_file then return nil, "cannot create temp file" end
     local parts = {
         "curl", "-sS", "-L",
         "--proto", "'=http,https'", "--proto-redir", "'=http,https'",
-        "--max-time", tostring(opts.timeout or DEFAULT_TIMEOUT),
+        "--max-time", tostring(timeout),
         "-A", shell_escape(opts.user_agent or self.user_agent),
         "-o", shell_escape(body_file),
         "-w", "'%{http_code}'",
@@ -108,6 +139,9 @@ function KoreaderTransport:get(url, opts)
     opts = opts or {}
     local scheme = http_scheme(url)
     if not scheme then return nil, "unsupported protocol" end
+    local timeout = parse_timeout(opts.timeout)
+    if not timeout then return nil, "invalid timeout" end
+    if not valid_headers(opts.headers) then return nil, "invalid header" end
     local ltn12 = require("ltn12")
     local socketutil = require("socketutil")
     local client = scheme == "https" and require("ssl.https") or require("socket.http")
@@ -116,7 +150,7 @@ function KoreaderTransport:get(url, opts)
     for name, value in pairs(opts.headers or {}) do headers[name] = value end
 
     local sink = {}
-    socketutil:set_timeout(opts.timeout or DEFAULT_TIMEOUT, opts.timeout or DEFAULT_TIMEOUT)
+    socketutil:set_timeout(timeout, timeout)
     local ok, code = client.request{
         url = url,
         method = "GET",
