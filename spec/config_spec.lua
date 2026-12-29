@@ -35,6 +35,16 @@ describe("Config favourites", function()
         assert_.len(0, config:favourites())
     end)
 
+    it("does not duplicate a station whose API stationuuid is empty", function()
+        local config = Config.new()
+        local s = station("", "http://s/empty-uuid")
+        assert_.truthy(config:toggle_favourite(s))
+        local restored = config:favourites()[1]
+        assert_.truthy(config:is_favourite(restored))
+        assert_.falsy(config:toggle_favourite(restored))
+        assert_.len(0, config:favourites())
+    end)
+
     it("agrees between is_favourite and toggle_favourite", function()
         local config = Config.new()
         local a = station("uuid-A", "http://s/jazz")

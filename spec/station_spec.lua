@@ -45,6 +45,10 @@ describe("Station.from_api", function()
         assert_.equal(false, Station.from_api(record{ lastcheckok = 0 }).working)
         assert_.equal(true, Station.from_api(record{ hls = 1 }).is_hls)
     end)
+
+    it("normalizes an empty stationuuid to nil to match deserialize", function()
+        assert_.nil_(Station.from_api(record{ stationuuid = "" }).uuid)
+    end)
 end)
 
 describe("Station:describe", function()
