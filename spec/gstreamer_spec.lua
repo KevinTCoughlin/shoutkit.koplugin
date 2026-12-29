@@ -336,6 +336,9 @@ local function with_control(name, opts, fn)
     if opts.wget then
         write_executable(bin .. "/wget", opts.wget)
     end
+    if opts.curl then
+        write_executable(bin .. "/curl", opts.curl)
+    end
 
     local status_path = dir .. "/ctl.status"
     local cmd_path = dir .. "/ctl.command"
@@ -756,5 +759,30 @@ describe("GStreamer control script pause, resume, and seek", function()
         end)
 
         os.remove(mp3_path)
+    end)
+
+    it("restricts curl redirects to http and https in gst_control.sh", function()
+        local args_path = scratch_dir() .. "/ctl-curl-args"
+        os.remove(args_path)
+
+        with_control("stream-curl-proto-redir", {
+            kind = "stream",
+            url = "https://example.invalid/live.mp3",
+            fetch = "curl",
+            extra_env = { CURL_ARGS = args_path },
+            curl = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CURL_ARGS\"\nexec sleep 30\n",
+            gst_launch = "#!/bin/sh\ncat >/dev/null\n",
+        }, function()
+            local args = ""
+            for _ = 1, 30 do
+                args = Util.read_file(args_path) or ""
+                if args ~= "" then break end
+                os.execute("sleep 0.1")
+            end
+            assert_.contains(args, "--proto\n=http,https\n")
+            assert_.contains(args, "--proto-redir\n=http,https\n")
+        end)
+
+        os.remove(args_path)
     end)
 end)
