@@ -291,7 +291,7 @@ local function with_control(name, opts, fn)
         "KOAUDIO_LOG=" .. Util.shell_escape(log_path),
         "KOAUDIO_URL=" .. Util.shell_escape(opts.url),
         "KOAUDIO_KIND=" .. Util.shell_escape(opts.kind),
-        "KOAUDIO_SINK=fakesink",
+        "KOAUDIO_SINK=" .. Util.shell_escape(opts.sink ~= nil and tostring(opts.sink) or "fakesink"),
         "KOAUDIO_VOLUME=" .. Util.shell_escape(opts.volume ~= nil and tostring(opts.volume) or "70"),
         "KOAUDIO_FETCH=" .. Util.shell_escape(opts.fetch or "none"),
         "KOAUDIO_START=" .. Util.shell_escape(tostring(opts.start or 0)),
@@ -572,5 +572,103 @@ describe("GStreamer control script pause, resume, and seek", function()
         os.remove(mp3_path)
         os.remove(marker_path)
         os.remove(args_path)
+    end)
+
+    it("rejects shell injection in KOAUDIO_SINK and falls back to autoaudiosink", function()
+        local mp3_path = scratch_dir() .. "/ctl-sink-inject.mp3"
+        local marker_path = scratch_dir() .. "/ctl-sink-pwned"
+        local args_path = scratch_dir() .. "/ctl-sink-gst-args"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+        os.remove(marker_path)
+        os.remove(args_path)
+
+        local capture_gst = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$GST_ARGS\"\nexec sleep 30\n"
+
+        with_control("file-sink-inject", {
+            kind = "file",
+            url = mp3_path,
+            sink = "fakesink; touch " .. marker_path,
+            extra_env = { GST_ARGS = args_path },
+            gst_launch = capture_gst,
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+            assert_.nil_(Util.read_file(marker_path), "KOAUDIO_SINK must not execute shell commands")
+            local gst_args = Util.read_file(args_path) or ""
+            assert_.contains(gst_args, "autoaudiosink")
+        end)
+
+        with_control("file-sink-cmdsub", {
+            kind = "file",
+            url = mp3_path,
+            sink = "$(touch " .. marker_path .. ")",
+            extra_env = { GST_ARGS = args_path },
+            gst_launch = capture_gst,
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+            assert_.nil_(Util.read_file(marker_path), "KOAUDIO_SINK must not expand command substitution")
+            local gst_args = Util.read_file(args_path) or ""
+            assert_.contains(gst_args, "autoaudiosink")
+        end)
+
+        with_control("file-sink-props", {
+            kind = "file",
+            url = mp3_path,
+            sink = "fakesink sync=true",
+            extra_env = { GST_ARGS = args_path },
+            gst_launch = capture_gst,
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+            local gst_args = Util.read_file(args_path) or ""
+            assert_.contains(gst_args, "fakesink")
+            assert_.contains(gst_args, "sync=true")
+        end)
+
+        os.remove(mp3_path)
+        os.remove(marker_path)
+        os.remove(args_path)
+    end)
+
+    it("gstreamer backend accepts safe sink properties and refuses invalid sink names", function()
+        local b = backend()
+        local marker = scratch_dir() .. "/should-not-run"
+        os.remove(marker)
+        b.sink = "fakesink; touch " .. marker
+        local ok, why = b:play{ url = "/tmp/ep.mp3", kind = "file" }
+        assert_.falsy(ok)
+        assert_.contains(why or "", "sink")
+        assert_.nil_(Util.read_file(marker))
+
+        -- Safe element + property pairs (as in tools/gst-smoke.sh) pass through.
+        b.sink = "fakesink sync=true"
+        local real_execute, commands = os.execute, {}
+        os.execute = function(cmd)
+            if cmd:find("^sh %-c ") then
+                commands[#commands + 1] = cmd
+                local f = io.open(b.pid_path, "w")
+                f:write("12345\n")
+                f:close()
+            end
+            return 0
+        end
+        local ok_play, err = pcall(function()
+            assert_.truthy(b:play{ url = "/tmp/ep.mp3", kind = "file" })
+            b.pid = nil
+        end)
+        os.execute = real_execute
+        assert(ok_play, err)
+        assert_.contains(commands[1], "KOAUDIO_SINK='\\''fakesink sync=true'\\''")
+
+        -- Reject invalid forms: extra positional, trailing newline, empty value.
+        for _, bad in ipairs({ "fakesink extra", "fakesink sync=true\n", "fakesink sync=", "fakesink a=1=2", "-bad" }) do
+            b.sink = bad
+            local bad_ok = b:play{ url = "/tmp/ep.mp3", kind = "file" }
+            assert_.falsy(bad_ok, "expected rejection for sink: " .. bad)
+        end
+        os.remove(marker)
     end)
 end)

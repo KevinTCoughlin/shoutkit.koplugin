@@ -114,12 +114,55 @@ normalize_int() {
     printf '%s%s\n' "$_sign" "$_val"
 }
 
+# True when $1 is a safe GStreamer sink element optionally followed by
+# space-separated key=value properties (e.g. "fakesink sync=true" or
+# "alsasink device=hw:0,0"), with no shell metacharacters.
+valid_sink() {
+    _s="${1:-}"
+    [ -n "$_s" ] || return 1
+    case "$_s" in
+        *'	'*|*'
+'*|' '*|*' '|*'  '*) return 1 ;;
+    esac
+    (
+        LC_ALL=C
+        _first=1
+        IFS=' '
+        set -f
+        # shellcheck disable=SC2086
+        for _tok in $_s; do
+            if [ "$_first" = 1 ]; then
+                _first=0
+                case "$_tok" in
+                    ''|.*|-*|*[!A-Za-z0-9_.-]*) exit 1 ;;
+                esac
+            else
+                case "$_tok" in
+                    *=*)
+                        _k="${_tok%%=*}"
+                        _v="${_tok#*=}"
+                        case "$_k" in
+                            ''|*[!A-Za-z0-9_-]*) exit 1 ;;
+                        esac
+                        case "$_v" in
+                            ''|*[!A-Za-z0-9_.:,+-]*) exit 1 ;;
+                        esac
+                        ;;
+                    *) exit 1 ;;
+                esac
+            fi
+        done
+        [ "$_first" = 0 ]
+    )
+}
+
 STATUS="${KOAUDIO_STATUS:?}"
 COMMAND="${KOAUDIO_COMMAND:?}"
 LOG="${KOAUDIO_LOG:-/dev/null}"
 URL="${KOAUDIO_URL:?}"
 KIND="${KOAUDIO_KIND:-stream}"
 SINK="${KOAUDIO_SINK:-autoaudiosink}"
+valid_sink "$SINK" || SINK=autoaudiosink
 VOLUME=$(normalize_int "${KOAUDIO_VOLUME:-70}") || VOLUME=70
 if [ "$VOLUME" -lt 0 ]; then VOLUME=0
 elif [ "$VOLUME" -gt 100 ]; then VOLUME=100

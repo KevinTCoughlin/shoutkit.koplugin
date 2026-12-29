@@ -137,10 +137,31 @@ local function available_elements()
     return elements
 end
 
+local function valid_sink(name)
+    if type(name) ~= "string" or name == "" then return false end
+    if name:find("^ ") or name:find(" $") or name:find("  ", 1, true) then return false end
+    local first = true
+    for tok in name:gmatch("[^ ]+") do
+        if first then
+            first = false
+            if not tok:match("^[A-Za-z0-9_][A-Za-z0-9_.-]*$") then return false end
+        else
+            local k, v = tok:match("^([A-Za-z0-9_-]+)=([A-Za-z0-9_.:,+%-]+)$")
+            if not k or not v then return false end
+        end
+    end
+    return not first
+end
+
 --- The sink this platform outputs through, or nil plus why not.
 local function choose_sink(elements)
     local forced = os.getenv("KOAUDIO_SINK")
-    if forced and forced ~= "" then return forced end
+    if forced and forced ~= "" then
+        if not valid_sink(forced) then
+            return nil, "invalid sink element name"
+        end
+        return forced
+    end
 
     local plat = platform()
     if plat == "kobo" then
@@ -297,6 +318,8 @@ function GstBackend:play(item, opts)
         if not chosen then return false, why end
         sink = chosen
         self.sink = sink
+    elseif not valid_sink(sink) then
+        return false, "invalid sink element name"
     end
 
     local fetch = "none"
