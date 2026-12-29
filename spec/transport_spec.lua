@@ -302,4 +302,79 @@ describe("Transport protocol restrictions", function()
         end
         if not ko_ok then error(ko_err, 0) end
     end)
+
+    it("rejects control chars and non-string user_agent values in both transports", function()
+        local bad_agents = {
+            "shoutkit\r\nX-Injected: 1",
+            "shoutkit\nX-Injected: 1",
+            "shoutkit\rX-Injected: 1",
+            "shoutkit\0nul",
+            false,
+            123,
+            {},
+        }
+        local real_popen = io.popen
+        local called = false
+        io.popen = function()
+            called = true
+            return nil
+        end
+        local ok, err = pcall(function()
+            local curl = Transport.new("curl", { user_agent = "test/1.0" })
+            for _, ua in ipairs(bad_agents) do
+                local body, get_err = curl:get("https://example.com/stream.pls", { user_agent = ua })
+                assert_.nil_(body)
+                assert_.equal("invalid header", get_err)
+                if ua ~= false then
+                    local bad_curl = Transport.new("curl", { user_agent = ua })
+                    body, get_err = bad_curl:get("https://example.com/stream.pls")
+                    assert_.nil_(body)
+                    assert_.equal("invalid header", get_err)
+                end
+            end
+            assert_.falsy(called, "curl must not be spawned for invalid user_agent")
+        end)
+        io.popen = real_popen
+        if not ok then error(err, 0) end
+
+        local saved_loaded, saved_preload = {}, {}
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            saved_loaded[name] = package.loaded[name]
+            saved_preload[name] = package.preload[name]
+            package.loaded[name] = nil
+        end
+        local requested = false
+        package.preload["ltn12"] = function()
+            return { sink = { table = function() return function() return 1 end end } }
+        end
+        package.preload["socketutil"] = function()
+            return { set_timeout = function() end, reset_timeout = function() end }
+        end
+        package.preload["ssl.https"] = function()
+            return { request = function() requested = true; return 1, 200 end }
+        end
+        package.preload["socket.http"] = function()
+            return { request = function() requested = true; return 1, 200 end }
+        end
+        local ko_ok, ko_err = pcall(function()
+            local client = Transport.new("koreader", { user_agent = "test/1.0" })
+            for _, ua in ipairs(bad_agents) do
+                local body, get_err = client:get("https://example.com/stream.pls", { user_agent = ua })
+                assert_.nil_(body)
+                assert_.equal("invalid header", get_err)
+                if ua ~= false then
+                    local bad_client = Transport.new("koreader", { user_agent = ua })
+                    body, get_err = bad_client:get("https://example.com/stream.pls")
+                    assert_.nil_(body)
+                    assert_.equal("invalid header", get_err)
+                end
+            end
+            assert_.falsy(requested, "koreader transport must not send invalid user_agent")
+        end)
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            package.loaded[name] = saved_loaded[name]
+            package.preload[name] = saved_preload[name]
+        end
+        if not ko_ok then error(ko_err, 0) end
+    end)
 end)
