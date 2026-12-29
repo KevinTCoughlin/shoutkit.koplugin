@@ -214,6 +214,65 @@ describe("mpv: command framing", function()
         assert_.equal("1 pause \n", Util.read_file(backend.command_path))
         os.execute("rm -rf " .. Util.shell_escape(dir))
     end)
+
+    it("ignores overflowing command sequence numbers in mpv_control.lua without latching last_seq", function()
+        local dir = scratch_dir()
+        local ok, err = pcall(function()
+            local status_path = dir .. "/mpv.status"
+            local command_path = dir .. "/mpv.command"
+            local env_vars = {
+                KOAUDIO_STATUS = status_path,
+                KOAUDIO_COMMAND = command_path,
+                KOAUDIO_KIND = "stream",
+            }
+            local timers = {}
+            local applied_volumes = {}
+            local props = { volume = 70, pause = false, ["core-idle"] = false }
+            local fake_mp = {
+                get_property_native = function() return {} end,
+                get_property_bool = function(name) return props[name] == true end,
+                get_property_number = function(name) return props[name] end,
+                get_property = function() return "" end,
+                set_property_bool = function(name, val) props[name] = val end,
+                set_property_number = function(name, val)
+                    props[name] = val
+                    if name == "volume" then applied_volumes[#applied_volumes + 1] = val end
+                end,
+                commandv = function() end,
+                observe_property = function() end,
+                register_event = function() end,
+                add_periodic_timer = function(interval, fn) timers[#timers + 1] = { interval = interval, fn = fn } end,
+            }
+            local fake_os = setmetatable({
+                getenv = function(name) return env_vars[name] end,
+            }, { __index = os })
+            local sandbox = setmetatable({ mp = fake_mp, os = fake_os }, { __index = _G })
+            local chunk = assert(loadfile("shoutkit.koplugin/koaudio/backends/mpv_control.lua"))
+            setfenv(chunk, sandbox)
+            chunk()
+
+            local poll_commands
+            for _, t in ipairs(timers) do
+                if t.interval == 0.25 then poll_commands = t.fn end
+            end
+            assert_.truthy(poll_commands, "expected 0.25s command polling timer")
+
+            local f = assert(io.open(command_path, "w"))
+            f:write("99999999999999999999 volume 10\n")
+            f:write(string.rep("9", 400), " volume 20\n")
+            f:write("000000000001 volume 33\n")
+            f:close()
+
+            poll_commands()
+
+            local status = Util.parse_status(Util.read_file(status_path))
+            assert_.equal("1", status and status.seq)
+            assert_.equal("33", status and status.volume)
+            assert_.deep_equal({ 33 }, applied_volumes)
+        end)
+        os.execute("rm -rf " .. Util.shell_escape(dir))
+        if not ok then error(err, 0) end
+    end)
 end)
 
 -- A real mpv against a local listener that records the request and never

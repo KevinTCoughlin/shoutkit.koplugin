@@ -108,6 +108,12 @@ local function apply(verb, arg)
     write_status()
 end
 
+local function parse_seq(raw)
+    local digits = raw and raw:match("^0*(%d+)$")
+    if not digits or #digits > 10 then return nil end
+    return tonumber(digits)
+end
+
 local function poll_commands()
     if not command_path then return end
     local f = io.open(command_path, "r")
@@ -117,7 +123,7 @@ local function poll_commands()
     for line in content:gmatch("[^\r\n]+") do
         -- "<seq> <verb> [argument]" — the argument may itself contain spaces.
         local seq, verb, arg = line:match("^(%d+)%s+(%S+)%s*(.*)$")
-        seq = tonumber(seq)
+        seq = parse_seq(seq)
         if seq and seq > last_seq then
             last_seq = seq
             apply(verb, arg)
