@@ -377,4 +377,47 @@ describe("Transport protocol restrictions", function()
         end
         if not ko_ok then error(ko_err, 0) end
     end)
+
+    it("resets socketutil timeout and returns an error when client.request raises", function()
+        local saved_loaded, saved_preload = {}, {}
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            saved_loaded[name] = package.loaded[name]
+            saved_preload[name] = package.preload[name]
+            package.loaded[name] = nil
+        end
+        local set_calls, reset_calls = 0, 0
+        package.preload["ltn12"] = function()
+            return { sink = { table = function() return function() return 1 end end } }
+        end
+        package.preload["socketutil"] = function()
+            return {
+                set_timeout = function() set_calls = set_calls + 1 end,
+                reset_timeout = function() reset_calls = reset_calls + 1 end,
+            }
+        end
+        package.preload["ssl.https"] = function()
+            return {
+                request = function() error("socket failure") end,
+            }
+        end
+        package.preload["socket.http"] = function()
+            return {
+                request = function() error("socket failure") end,
+            }
+        end
+        local ok, err = pcall(function()
+            local client = Transport.new("koreader", { user_agent = "test/1.0" })
+            local body, get_err, code = client:get("https://example.com/stream.pls", { timeout = 7 })
+            assert_.nil_(body)
+            assert_.contains(get_err, "socket failure")
+            assert_.nil_(code)
+            assert_.equal(1, set_calls)
+            assert_.equal(1, reset_calls, "socketutil:reset_timeout() must run even if client.request raises")
+        end)
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            package.loaded[name] = saved_loaded[name]
+            package.preload[name] = saved_preload[name]
+        end
+        if not ok then error(err, 0) end
+    end)
 end)

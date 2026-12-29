@@ -162,14 +162,15 @@ function KoreaderTransport:get(url, opts)
 
     local sink = {}
     socketutil:set_timeout(timeout, timeout)
-    local ok, code = client.request{
+    local called_ok, ok, code = pcall(client.request, {
         url = url,
         method = "GET",
         headers = headers,
         sink = ltn12.sink.table(sink),
-    }
+    })
     socketutil:reset_timeout()
 
+    if not called_ok then return nil, tostring(ok or "request failed") end
     if not ok then return nil, tostring(code or "request failed") end
     code = tonumber(code)
     if not code or code < 200 or code >= 300 then
