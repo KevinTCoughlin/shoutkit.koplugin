@@ -24,8 +24,30 @@ local function shell_escape(s)
     return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local function tmp_path()
-    return (os.getenv("TMPDIR") or "/tmp") .. "/shoutkit-http-" .. tostring(math.random(1e9))
+local function runtime_dir()
+    for _, name in ipairs({ "SHOUTKIT_RUNTIME_DIR", "XDG_RUNTIME_DIR", "TMPDIR" }) do
+        local dir = os.getenv(name)
+        if dir and dir ~= "" then return (dir:gsub("/+$", "")) end
+    end
+    return "/tmp"
+end
+
+--- Creates an empty temporary file readable only by this user, without
+-- following symlinks or colliding across unseeded LuaJIT processes.
+local function create_tmp_file()
+    local dir = runtime_dir()
+    if dir == "" then dir = "/tmp" end
+    local salt = tostring({}):match("0x(%x+)") or "0"
+    for _ = 1, 16 do
+        local path = string.format("%s/shoutkit-http-%d-%s-%d", dir, os.time(), salt, math.random(1e9))
+        local quoted = shell_escape(path)
+        local made = os.execute("(umask 077 && set -C && : > " .. quoted
+            .. " && [ -f " .. quoted .. " ] && [ ! -L " .. quoted .. " ]) 2>/dev/null")
+        if made == true or made == 0 then
+            return path
+        end
+    end
+    return nil
 end
 
 --- The lowercase scheme when `url` is http or https with a host, else nil.
@@ -41,7 +63,8 @@ CurlTransport.__index = CurlTransport
 function CurlTransport:get(url, opts)
     opts = opts or {}
     if not http_scheme(url) then return nil, "unsupported protocol" end
-    local body_file = tmp_path()
+    local body_file = create_tmp_file()
+    if not body_file then return nil, "cannot create temp file" end
     local parts = {
         "curl", "-sS", "-L",
         "--proto", "'=http,https'", "--proto-redir", "'=http,https'",

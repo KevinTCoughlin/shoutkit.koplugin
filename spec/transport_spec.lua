@@ -47,6 +47,73 @@ describe("Transport protocol restrictions", function()
         if not ok then error(err, 0) end
     end)
 
+    it("creates the curl response temp file exclusively with mode 0600 and removes it", function()
+        local curl = Transport.new("curl", { user_agent = "test/1.0" })
+        local real_popen = io.popen
+        local body_file, mode, existed_before_curl
+        io.popen = function(cmd)
+            body_file = cmd:match("%-o '([^']+)'")
+            if body_file then
+                local f = io.open(body_file, "r")
+                existed_before_curl = (f ~= nil)
+                if f then f:close() end
+                local p = real_popen("stat -c %a '" .. body_file .. "' 2>/dev/null || stat -f %Lp '"
+                    .. body_file .. "' 2>/dev/null")
+                if p then
+                    mode = p:read("*a"):gsub("%s", "")
+                    p:close()
+                end
+            end
+            return nil
+        end
+        local ok, err = pcall(function()
+            local body, get_err = curl:get("https://example.com/stream.pls")
+            assert_.nil_(body)
+            assert_.equal("cannot spawn curl", get_err)
+            assert_.truthy(body_file, "expected -o temp file path in curl command")
+            assert_.truthy(existed_before_curl, "temp file must be created exclusively before curl runs")
+            assert_.equal("600", mode, "temp file must be mode 0600")
+            local leftover = io.open(body_file, "r")
+            if leftover then leftover:close() end
+            assert_.nil_(leftover, "temp file must be removed on failure")
+        end)
+        io.popen = real_popen
+        if not ok then error(err, 0) end
+    end)
+
+    it("uses SHOUTKIT_RUNTIME_DIR and does not reuse predictable temp paths across processes", function()
+        local dir = (os.getenv("TMPDIR") or "/tmp") .. "/shoutkit-transport-spec-" .. tostring(os.time())
+        os.execute("mkdir -p '" .. dir .. "'")
+        local script = [[
+            package.path = "shoutkit.koplugin/?.lua;shoutkit.koplugin/?/init.lua;" .. package.path
+            local Transport = require("directory.transport")
+            local curl = Transport.new("curl", { user_agent = "test/1.0" })
+            io.popen = function(cmd)
+                print(cmd:match("%-o '([^']+)'") or "")
+                return nil
+            end
+            curl:get("https://example.com/stream.pls")
+        ]]
+        local min_idx = 0
+        while arg and arg[min_idx - 1] do min_idx = min_idx - 1 end
+        local lua_bin = (arg and arg[min_idx]) or "luajit"
+        local function capture()
+            local p = assert(io.popen("SHOUTKIT_RUNTIME_DIR='" .. dir .. "' '" .. lua_bin .. "' -e '"
+                .. script:gsub("'", "'\\''") .. "'"))
+            local out = p:read("*a"):gsub("%s+$", "")
+            p:close()
+            return out
+        end
+        local ok, err = pcall(function()
+            local first = capture()
+            local second = capture()
+            assert_.equal(1, first:find(dir .. "/", 1, true), "temp file should live in SHOUTKIT_RUNTIME_DIR")
+            assert_.truthy(first ~= second, "separate processes must not pick the same temp path")
+        end)
+        os.execute("rm -rf '" .. dir .. "'")
+        if not ok then error(err, 0) end
+    end)
+
     it("refuses non-HTTP(S) URLs in KoreaderTransport and routes uppercase HTTPS to ssl.https", function()
         local saved_loaded = {}
         local saved_preload = {}
