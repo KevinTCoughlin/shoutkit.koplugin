@@ -85,7 +85,7 @@ function Station.from_api(record)
 
     local name = text_field(record.name)
     return setmetatable({
-        uuid = type(record.stationuuid) == "string" and record.stationuuid or nil,
+        uuid = type(record.stationuuid) == "string" and record.stationuuid ~= "" and record.stationuuid or nil,
         name = (name and name ~= "") and name or "(unnamed station)",
         url = url,
         homepage = text_field(record.homepage),
