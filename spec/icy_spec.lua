@@ -46,6 +46,7 @@ local CASES = {
     { "\0\0\0", nil, "padding" },
     { 'text="', nil, "a field cut off" },
     { 'Artist - Song="x', nil, "wire format that did not come apart" },
+    { 'Artist - Song= "x', nil, "leftover wire format with whitespace after equals" },
 }
 
 describe("ICY titles", function()
