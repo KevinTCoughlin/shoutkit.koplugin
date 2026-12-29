@@ -106,12 +106,18 @@ end
 -- lists the same stream under several entries, and two of them sharing a URL
 -- are still two favourites. Only when neither has a UUID -- a station from
 -- somewhere other than the directory -- does the URL stand in for it.
+local function non_empty_uuid(entry)
+    return type(entry.uuid) == "string" and entry.uuid ~= "" and entry.uuid or nil
+end
+
 local function same_station(saved, station)
     if type(saved) ~= "table" then return false end
-    if saved.uuid ~= nil and station.uuid ~= nil then
-        return saved.uuid == station.uuid
+    local saved_uuid = non_empty_uuid(saved)
+    local station_uuid = non_empty_uuid(station)
+    if saved_uuid and station_uuid then
+        return saved_uuid == station_uuid
     end
-    if saved.uuid == nil and station.uuid == nil then
+    if not saved_uuid and not station_uuid then
         return saved.url ~= nil and saved.url == station.url
     end
     return false
