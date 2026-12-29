@@ -159,9 +159,9 @@ local function split_artist_title(value)
     return { title = trim(value:sub(separator + 3)), artist = trim(value:sub(1, separator - 1)) }
 end
 
---- `="` or `='` left in a title is wire format that did not come apart.
+--- A quoted assignment left in a title is wire format that did not come apart.
 local function has_soup(value)
-    return value:find('="', 1, true) ~= nil or value:find("='", 1, true) ~= nil
+    return value:find("=%s*[\"']") ~= nil
 end
 
 local function track_or_nil(track)
