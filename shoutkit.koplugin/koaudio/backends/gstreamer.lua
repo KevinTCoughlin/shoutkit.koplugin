@@ -260,6 +260,10 @@ function GstBackend:send(verb, arg)
     return true
 end
 
+-- Maximum signed 32-bit integer: matches 32-bit Kobo sh arithmetic and
+-- gst_control.sh's 10-digit normalize_int() limit.
+local MAX_PROTO_INT = 2147483647
+
 local function finite_number(value)
     value = tonumber(value)
     if not value or value ~= value or value == math.huge or value == -math.huge then
@@ -281,7 +285,7 @@ local function byte_rate(item)
     f:close()
     if not size or size <= 0 then return 0 end
     local rate = finite_number(math.floor(size / duration))
-    if not rate or rate <= 0 then return 0 end
+    if not rate or rate <= 0 or rate > MAX_PROTO_INT then return 0 end
     return rate
 end
 
@@ -343,7 +347,7 @@ function GstBackend:play(item, opts)
 
     local volume = math.floor(Util.clamp(finite_number(opts.volume) or finite_number(self.volume) or 70, 0, 100))
     local start_at = math.floor(finite_number(item.position) or 0)
-    if start_at < 0 then start_at = 0 end
+    if start_at < 0 or start_at > MAX_PROTO_INT then start_at = 0 end
 
     local cmd = string.format(
         "KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s KOAUDIO_LOG=%s KOAUDIO_URL=%s "
@@ -408,7 +412,7 @@ local function seek_refusal(self)
         return "cannot seek a live stream"
     end
     local rate = finite_number(self.byte_rate)
-    if not rate or rate <= 0 then
+    if not rate or rate <= 0 or rate > MAX_PROTO_INT then
         return "cannot seek without a known duration for this file"
     end
     return nil
@@ -418,7 +422,7 @@ function GstBackend:seek(seconds)
     local why = seek_refusal(self)
     if why then return false, why end
     seconds = finite_number(seconds)
-    if not seconds then return false, "invalid seek offset" end
+    if not seconds or math.abs(seconds) > MAX_PROTO_INT then return false, "invalid seek offset" end
     return self:send("seek", math.floor(seconds))
 end
 
@@ -426,7 +430,7 @@ function GstBackend:seek_to(seconds)
     local why = seek_refusal(self)
     if why then return false, why end
     seconds = finite_number(seconds)
-    if not seconds then return false, "invalid seek offset" end
+    if not seconds or math.abs(seconds) > MAX_PROTO_INT then return false, "invalid seek offset" end
     return self:send("seek_to", math.floor(seconds))
 end
 

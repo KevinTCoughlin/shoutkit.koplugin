@@ -130,15 +130,16 @@ describe("GStreamer byte-rate arithmetic", function()
         assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = -math.huge })
         assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = -10 })
         assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = 1e-308 })
+        assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = 1e-10 })
         os.remove(path)
     end)
 
-    it("refuses to seek when byte_rate is non-finite", function()
+    it("refuses to seek when byte_rate is non-finite or exceeds protocol bounds", function()
         local b = backend()
         b.pid = 1
         b.item = { url = "/tmp/x.mp3", kind = "file" }
         os.remove(b.command_path)
-        for _, bad in ipairs({ 0 / 0, math.huge, -math.huge }) do
+        for _, bad in ipairs({ 0 / 0, math.huge, -math.huge, 2147483648, 1e14 }) do
             b.byte_rate = bad
             local ok, why = b:seek(10)
             assert_.falsy(ok)
@@ -146,6 +147,19 @@ describe("GStreamer byte-rate arithmetic", function()
             local ok_to, why_to = b:seek_to(10)
             assert_.falsy(ok_to)
             assert_.truthy(why_to and why_to:match("duration"))
+        end
+        assert_.equal("", Util.read_file(b.command_path) or "")
+    end)
+
+    it("rejects seek offsets outside the 32-bit integer protocol range", function()
+        local b = backend()
+        b.pid = 1
+        b.item = { url = "/tmp/x.mp3", kind = "file" }
+        b.byte_rate = 16000
+        os.remove(b.command_path)
+        for _, bad in ipairs({ 2147483648, -2147483648, 1e14, -1e14 }) do
+            assert_.falsy(b:seek(bad))
+            assert_.falsy(b:seek_to(bad))
         end
         assert_.equal("", Util.read_file(b.command_path) or "")
     end)
@@ -252,6 +266,10 @@ describe("GStreamer refusals", function()
                 { volume = math.huge }))
             assert_.equal(55, b.volume)
             b.pid = nil
+            assert_.truthy(b:play({ url = "/tmp/ep.mp3", kind = "file", position = 1e20 },
+                { volume = 55 }))
+            assert_.equal(55, b.volume)
+            b.pid = nil
         end)
         os.execute = real_execute
         assert(ok_play, err)
@@ -259,6 +277,7 @@ describe("GStreamer refusals", function()
         assert_.contains(commands[1], "KOAUDIO_START=0")
         assert_.contains(commands[2], "KOAUDIO_VOLUME=55")
         assert_.contains(commands[2], "KOAUDIO_START=0")
+        assert_.contains(commands[3], "KOAUDIO_START=0")
     end)
 
     it("floors fractional volume in play() so state and KOAUDIO_VOLUME match", function()
