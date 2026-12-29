@@ -122,6 +122,33 @@ describe("GStreamer byte-rate arithmetic", function()
     it("gives up on a file that is not there", function()
         assert_.equal(0, GstBackend._byte_rate{ url = "/nope/missing.mp3", kind = "file", duration = 60 })
     end)
+
+    it("gives up on non-finite, negative or overflowing durations", function()
+        local path = file_of_size("badrate.mp3", 4096)
+        assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = 0 / 0 })
+        assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = math.huge })
+        assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = -math.huge })
+        assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = -10 })
+        assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = 1e-308 })
+        os.remove(path)
+    end)
+
+    it("refuses to seek when byte_rate is non-finite", function()
+        local b = backend()
+        b.pid = 1
+        b.item = { url = "/tmp/x.mp3", kind = "file" }
+        os.remove(b.command_path)
+        for _, bad in ipairs({ 0 / 0, math.huge, -math.huge }) do
+            b.byte_rate = bad
+            local ok, why = b:seek(10)
+            assert_.falsy(ok)
+            assert_.truthy(why and why:match("duration"))
+            local ok_to, why_to = b:seek_to(10)
+            assert_.falsy(ok_to)
+            assert_.truthy(why_to and why_to:match("duration"))
+        end
+        assert_.equal("", Util.read_file(b.command_path) or "")
+    end)
 end)
 
 describe("GStreamer command protocol", function()

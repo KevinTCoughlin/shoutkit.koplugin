@@ -260,19 +260,29 @@ function GstBackend:send(verb, arg)
     return true
 end
 
+local function finite_number(value)
+    value = tonumber(value)
+    if not value or value ~= value or value == math.huge or value == -math.huge then
+        return nil
+    end
+    return value
+end
+
 --- Bytes per second for a file, from the size on disk and the duration the
 -- caller knows. Constant-bitrate arithmetic: good enough to land within a frame
 -- on a podcast, and the only arithmetic available without decoding the file.
 local function byte_rate(item)
     if not item or item.kind ~= "file" then return 0 end
-    local duration = tonumber(item.duration or 0) or 0
-    if duration <= 0 then return 0 end
+    local duration = finite_number(item.duration)
+    if not duration or duration <= 0 then return 0 end
     local f = io.open(item.url, "rb")
     if not f then return 0 end
     local size = f:seek("end")
     f:close()
     if not size or size <= 0 then return 0 end
-    return math.floor(size / duration)
+    local rate = finite_number(math.floor(size / duration))
+    if not rate or rate <= 0 then return 0 end
+    return rate
 end
 
 --- Kills a pipeline left behind by a previous session. On MTK Kobo this is not
@@ -292,14 +302,6 @@ function GstBackend:reap_orphans()
     -- Belt and braces: anything still holding the pipeline that we did not
     -- start, for instance after KOReader itself was killed.
     os.execute("pkill -f 'gst-launch-1.0 .*koaudio' 2>/dev/null")
-end
-
-local function finite_number(value)
-    value = tonumber(value)
-    if not value or value ~= value or value == math.huge or value == -math.huge then
-        return nil
-    end
-    return value
 end
 
 function GstBackend:play(item, opts)
@@ -405,7 +407,8 @@ local function seek_refusal(self)
     if not self.item or self.item.kind ~= "file" then
         return "cannot seek a live stream"
     end
-    if (self.byte_rate or 0) <= 0 then
+    local rate = finite_number(self.byte_rate)
+    if not rate or rate <= 0 then
         return "cannot seek without a known duration for this file"
     end
     return nil
