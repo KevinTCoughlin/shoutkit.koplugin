@@ -341,7 +341,7 @@ function GstBackend:play(item, opts)
     os.remove(self.status_path)
     self.seq = 0
 
-    local volume = Util.clamp(finite_number(opts.volume) or finite_number(self.volume) or 70, 0, 100)
+    local volume = math.floor(Util.clamp(finite_number(opts.volume) or finite_number(self.volume) or 70, 0, 100))
     local start_at = math.floor(finite_number(item.position) or 0)
     if start_at < 0 then start_at = 0 end
 
@@ -398,7 +398,7 @@ function GstBackend:resume() return self:send("resume") end
 function GstBackend:set_volume(level)
     level = finite_number(level)
     if not level then return false, "invalid volume" end
-    level = Util.clamp(level, 0, 100)
+    level = math.floor(Util.clamp(level, 0, 100))
     self.volume = level
     return self:send("volume", level)
 end
