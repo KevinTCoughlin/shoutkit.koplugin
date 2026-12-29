@@ -698,4 +698,76 @@ describe("GStreamer control script pause, resume, and seek", function()
         end
         os.remove(marker)
     end)
+
+    it("computes large file seek skip offsets without shell integer overflow", function()
+        local mp3_path = scratch_dir() .. "/ctl-big-skip.mp3"
+        local skip_log = scratch_dir() .. "/ctl-big-skip.log"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+        os.remove(skip_log)
+
+        local dd_stub = "#!/bin/sh\n"
+            .. "for a in \"$@\"; do\n"
+            .. "  case \"$a\" in\n"
+            .. "    skip=*) printf '%s\\n' \"$a\" > \"$SKIP_LOG\"; exec sleep 30 ;;\n"
+            .. "  esac\n"
+            .. "done\n"
+            .. "real_dd=$(PATH=/usr/bin:/bin command -v dd)\n"
+            .. "exec \"$real_dd\" \"$@\"\n"
+
+        with_control("file-big-skip", {
+            kind = "file",
+            url = mp3_path,
+            start = 0,
+            byte_rate = 9999999999,
+            extra_env = { SKIP_LOG = skip_log },
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+
+            local dd_path = ctx.dir .. "/bin/dd"
+            local df = assert(io.open(dd_path, "w"))
+            df:write(dd_stub)
+            df:close()
+            os.execute("chmod +x " .. Util.shell_escape(dd_path))
+
+            append_cmd(ctx.cmd_path, 1, "seek_to 9999999999")
+            local got
+            for _ = 1, 40 do
+                got = Util.read_file(skip_log)
+                if got and got ~= "" then break end
+                os.execute("sleep 0.1")
+            end
+            got = (got or ""):gsub("%s+$", "")
+            -- Exact floor(9999999999^2 / 4096) is 24414062495117187; float64 awk gives ...188.
+            -- Signed 64-bit shell arithmetic overflows to 1896064358264707.
+            assert_.truthy(got == "skip=24414062495117187" or got == "skip=24414062495117188",
+                "expected non-overflowing skip offset, got: " .. tostring(got))
+        end)
+
+        os.remove(mp3_path)
+        os.remove(skip_log)
+    end)
+
+    it("ignores empty loadfile commands instead of clearing the active URL", function()
+        local mp3_path = scratch_dir() .. "/ctl-empty-load.mp3"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+
+        with_control("file-empty-load", {
+            kind = "file",
+            url = mp3_path,
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+
+            append_cmd(ctx.cmd_path, 1, "loadfile")
+            s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 1 end)
+            assert_.equal("playing", s and s.state)
+        end)
+
+        os.remove(mp3_path)
+    end)
 end)

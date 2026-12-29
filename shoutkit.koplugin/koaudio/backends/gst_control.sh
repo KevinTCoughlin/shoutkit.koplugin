@@ -282,6 +282,21 @@ refuse_codec() {
     set_state error
 }
 
+# Computes floor(OFFSET * BYTE_RATE / 4096) without 32/64-bit shell arithmetic
+# overflow. Returns 1 when awk is unavailable and the product would overflow
+# signed 32-bit arithmetic.
+skip_blocks() {
+    if command -v awk >/dev/null 2>&1; then
+        awk -v off="$1" -v rate="$2" 'BEGIN { printf "%.0f\n", int((off * rate) / 4096) }' 2>/dev/null
+        return $?
+    fi
+    if [ "$2" -gt 0 ] && [ "$1" -le $(( 2147483647 / $2 )) ]; then
+        echo $(( $1 * $2 / 4096 ))
+        return 0
+    fi
+    return 1
+}
+
 start_pipeline() {
     # A new connection has no codec verdict until its own bytes arrive.
     CODEC=""
@@ -307,7 +322,11 @@ start_pipeline() {
             # pipe. Byte-accurate only for constant bitrate, which is what the
             # caller's byte rate assumes; mpegaudioparse resynchronises to the
             # next frame header, so a mid-frame landing costs at most one frame.
-            skip=$(( OFFSET * BYTE_RATE / 4096 ))
+            skip=$(skip_blocks "$OFFSET" "$BYTE_RATE") || {
+                ERROR="seek offset out of range"
+                set_state error
+                return 1
+            }
             spawn "dd if=$url bs=4096 skip=$skip 2>/dev/null | gst-launch-1.0 -q fdsrc fd=0 ! $chain"
         else
             OFFSET=0
@@ -503,6 +522,7 @@ apply_command() {
             write_status
             ;;
         loadfile)
+            [ -n "$arg" ] || return 0
             URL="$arg"
             CODEC=""
             restart_at 0
