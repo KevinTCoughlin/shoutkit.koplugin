@@ -187,6 +187,7 @@ function MpvBackend:play(item, opts)
         Util.shell_escape(self.pid_path)
     )
 
+    os.remove(self.pid_path)
     os.execute("sh -c " .. Util.shell_escape(cmd))
 
     local pid = tonumber((Util.read_file(self.pid_path) or ""):match("%d+"))

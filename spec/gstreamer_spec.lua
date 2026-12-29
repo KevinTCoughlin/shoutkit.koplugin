@@ -307,6 +307,28 @@ describe("GStreamer refusals", function()
         assert(ok_play, err)
         assert_.contains(commands[1], "KOAUDIO_VOLUME=42")
     end)
+
+    it("removes any stale pid file before spawning so a failed spawn is not reported as running", function()
+        local b = backend()
+        b.sink = "fakesink"
+        local f = assert(io.open(b.pid_path, "w"))
+        f:write("99999\n")
+        f:close()
+        local real_execute = os.execute
+        os.execute = function(cmd)
+            if cmd:find("^sh %-c ") then return 1 end
+            return real_execute(cmd)
+        end
+        local ok_call, ok, err = pcall(function()
+            return b:play({ url = "/tmp/ep.mp3", kind = "file" }, { volume = 50 })
+        end)
+        os.execute = real_execute
+        assert(ok_call, ok)
+        assert_.falsy(ok)
+        assert_.nil_(b.pid)
+        assert_.contains(err or "", "failed to start")
+        os.remove(b.pid_path)
+    end)
 end)
 
 describe("GStreamer availability", function()

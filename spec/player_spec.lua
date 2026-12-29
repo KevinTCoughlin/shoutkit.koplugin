@@ -543,4 +543,35 @@ describe("Player playback speed", function()
         assert_.contains(commands[1], "--volume=55")
         assert_.contains(commands[1], "--speed=1.000")
     end)
+
+    it("mpv removes any stale pid file before spawning and deletes headers.conf on spawn failure", function()
+        local Mpv = require("koaudio.backends.mpv")
+        local dir = os.tmpname()
+        os.remove(dir)
+        os.execute("mkdir -p '" .. dir .. "'")
+        local backend = Mpv.new{ runtime_dir = dir }
+        local f = assert(io.open(backend.pid_path, "w"))
+        f:write("99999\n")
+        f:close()
+        local real_execute = os.execute
+        os.execute = function(cmd)
+            if cmd:find("^sh %-c ") then return 1 end
+            return real_execute(cmd)
+        end
+        local ok_call, ok, err = pcall(function()
+            return backend:play({
+                url = "http://radio/stream",
+                kind = "stream",
+                headers = { Authorization = "Bearer secret" },
+            }, { volume = 50 })
+        end)
+        os.execute = real_execute
+        local headers_left = Util.read_file(backend.headers_path)
+        os.execute("rm -rf '" .. dir .. "'")
+        assert(ok_call, ok)
+        assert_.falsy(ok)
+        assert_.nil_(backend.pid)
+        assert_.nil_(headers_left)
+        assert_.contains(err or "", "failed to start mpv")
+    end)
 end)
