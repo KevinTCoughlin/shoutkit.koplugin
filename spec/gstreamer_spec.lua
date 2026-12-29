@@ -292,10 +292,10 @@ local function with_control(name, opts, fn)
         "KOAUDIO_URL=" .. Util.shell_escape(opts.url),
         "KOAUDIO_KIND=" .. Util.shell_escape(opts.kind),
         "KOAUDIO_SINK=fakesink",
-        "KOAUDIO_VOLUME=70",
+        "KOAUDIO_VOLUME=" .. Util.shell_escape(opts.volume ~= nil and tostring(opts.volume) or "70"),
         "KOAUDIO_FETCH=" .. Util.shell_escape(opts.fetch or "none"),
-        "KOAUDIO_START=" .. tostring(opts.start or 0),
-        "KOAUDIO_BYTE_RATE=" .. tostring(opts.byte_rate or 0),
+        "KOAUDIO_START=" .. Util.shell_escape(tostring(opts.start or 0)),
+        "KOAUDIO_BYTE_RATE=" .. Util.shell_escape(tostring(opts.byte_rate or 0)),
     }
     for k, v in pairs(opts.extra_env or {}) do
         env[#env + 1] = k .. "=" .. Util.shell_escape(v)
@@ -512,5 +512,62 @@ describe("GStreamer control script pause, resume, and seek", function()
         end)
 
         os.remove(mp3_path)
+    end)
+
+    it("sanitizes and clamps startup KOAUDIO_VOLUME, KOAUDIO_START and KOAUDIO_BYTE_RATE", function()
+        local mp3_path = scratch_dir() .. "/ctl-env-args.mp3"
+        local marker_path = scratch_dir() .. "/ctl-env-pwned"
+        local args_path = scratch_dir() .. "/ctl-env-gst-args"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+        os.remove(marker_path)
+        os.remove(args_path)
+
+        local capture_gst = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$GST_ARGS\"\nexec sleep 30\n"
+
+        with_control("file-env-inject", {
+            kind = "file",
+            url = mp3_path,
+            volume = '0; system("touch ' .. marker_path .. '")',
+            start = "08",
+            byte_rate = "4096",
+            extra_env = { GST_ARGS = args_path },
+            gst_launch = capture_gst,
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+            assert_.equal("70", s and s.volume)
+            assert_.nil_(Util.read_file(marker_path), "KOAUDIO_VOLUME must not execute awk code")
+            local gst_args = Util.read_file(args_path) or ""
+            assert_.contains(gst_args, "volume=0.700")
+            local elapsed = tonumber(s and s.elapsed) or -1
+            assert_.truthy(elapsed >= 8 and elapsed <= 10, "expected normalized start=8, got " .. tostring(elapsed))
+        end)
+
+        with_control("file-env-clamp", {
+            kind = "file",
+            url = mp3_path,
+            volume = "150",
+            start = "-5",
+            byte_rate = "abc",
+            extra_env = { GST_ARGS = args_path },
+            gst_launch = capture_gst,
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+            assert_.equal("100", s and s.volume)
+            local gst_args = Util.read_file(args_path) or ""
+            assert_.contains(gst_args, "volume=1.000")
+            assert_.equal("0", s and s.elapsed)
+            append_cmd(ctx.cmd_path, 1, "seek 5")
+            s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 1 end, 20)
+            assert_.equal("playing", s and s.state)
+            assert_.equal("0", s and s.elapsed)
+        end)
+
+        os.remove(mp3_path)
+        os.remove(marker_path)
+        os.remove(args_path)
     end)
 end)
