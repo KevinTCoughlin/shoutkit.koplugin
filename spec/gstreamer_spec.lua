@@ -192,6 +192,38 @@ describe("GStreamer refusals", function()
         assert_.falsy(ok)
         assert_.equal("no URL", why)
     end)
+
+    it("sanitizes non-finite volume and position in play()", function()
+        local b = backend()
+        b.sink = "fakesink"
+        b.volume = 55
+        local real_execute, commands = os.execute, {}
+        os.execute = function(cmd)
+            if cmd:find("^sh %-c ") then
+                commands[#commands + 1] = cmd
+                local f = io.open(b.pid_path, "w")
+                f:write("12345\n")
+                f:close()
+            end
+            return 0
+        end
+        local ok_play, err = pcall(function()
+            assert_.truthy(b:play({ url = "/tmp/ep.mp3", kind = "file", position = math.huge },
+                { volume = 0 / 0 }))
+            assert_.equal(55, b.volume)
+            b.pid = nil
+            assert_.truthy(b:play({ url = "/tmp/ep.mp3", kind = "file", position = -15 },
+                { volume = math.huge }))
+            assert_.equal(55, b.volume)
+            b.pid = nil
+        end)
+        os.execute = real_execute
+        assert(ok_play, err)
+        assert_.contains(commands[1], "KOAUDIO_VOLUME=55")
+        assert_.contains(commands[1], "KOAUDIO_START=0")
+        assert_.contains(commands[2], "KOAUDIO_VOLUME=55")
+        assert_.contains(commands[2], "KOAUDIO_START=0")
+    end)
 end)
 
 describe("GStreamer availability", function()
