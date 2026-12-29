@@ -185,6 +185,15 @@ describe("GStreamer command protocol", function()
         b:set_volume(400)
         assert_.equal(100, b.volume)
     end)
+
+    it("floors fractional volume values for the integer control protocol", function()
+        local b = backend()
+        b.pid = 1
+        os.remove(b.command_path)
+        assert_.truthy(b:set_volume(50.7))
+        assert_.equal(50, b.volume)
+        assert_.equal("1 volume 50\n", Util.read_file(b.command_path))
+    end)
 end)
 
 describe("GStreamer polling", function()
@@ -250,6 +259,29 @@ describe("GStreamer refusals", function()
         assert_.contains(commands[1], "KOAUDIO_START=0")
         assert_.contains(commands[2], "KOAUDIO_VOLUME=55")
         assert_.contains(commands[2], "KOAUDIO_START=0")
+    end)
+
+    it("floors fractional volume in play() so state and KOAUDIO_VOLUME match", function()
+        local b = backend()
+        b.sink = "fakesink"
+        local real_execute, commands = os.execute, {}
+        os.execute = function(cmd)
+            if cmd:find("^sh %-c ") then
+                commands[#commands + 1] = cmd
+                local f = io.open(b.pid_path, "w")
+                f:write("12345\n")
+                f:close()
+            end
+            return 0
+        end
+        local ok_play, err = pcall(function()
+            assert_.truthy(b:play({ url = "/tmp/ep.mp3", kind = "file" }, { volume = 42.9 }))
+            assert_.equal(42, b.volume)
+            b.pid = nil
+        end)
+        os.execute = real_execute
+        assert(ok_play, err)
+        assert_.contains(commands[1], "KOAUDIO_VOLUME=42")
     end)
 end)
 
@@ -697,5 +729,32 @@ describe("GStreamer control script pause, resume, and seek", function()
             assert_.falsy(bad_ok, "expected rejection for sink: " .. bad)
         end
         os.remove(marker)
+    end)
+
+    it("applies fractional set_volume() updates in gst_control.sh instead of dropping them", function()
+        local mp3_path = scratch_dir() .. "/ctl-frac-vol.mp3"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+
+        with_control("file-frac-volume", {
+            kind = "file",
+            url = mp3_path,
+            volume = "70",
+        }, function(ctx)
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+
+            local b = backend()
+            b.pid = ctx.pid
+            b.command_path = ctx.cmd_path
+            assert_.truthy(b:set_volume(50.7))
+            assert_.equal(50, b.volume)
+
+            s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 1 end, 25)
+            assert_.equal("50", s and s.volume)
+        end)
+
+        os.remove(mp3_path)
     end)
 end)
