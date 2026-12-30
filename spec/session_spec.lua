@@ -580,4 +580,94 @@ describe("Session reentrant stops", function()
         assert_.nil_(session:reconnect_status())
         assert_.equal("reconnecting", event_names(events))
     end)
+
+    it("does not reschedule a reconnect when a listener stops during retry teardown", function()
+        local session, backend, player, events, advance = rig()
+        start_playing(session, backend, advance)
+        local stopped = false
+        player:subscribe(function(state)
+            if state == "stopped" and not stopped then
+                stopped = true
+                session:stop()
+            end
+        end)
+        backend.status = { state = "error", error = "drop" }
+        assert_.nil_(advance(1))
+        assert_.falsy(session:is_active())
+        assert_.nil_(session:reconnect_status())
+        assert_.len(0, events)
+    end)
+
+    it("does not arm a stale reconnect when a listener swaps items during retry teardown", function()
+        local session, backend, player, events, advance = rig()
+        start_playing(session, backend, advance)
+        local other = { url = "http://example.com/other.mp3", title = "Other", kind = "stream" }
+        local swapped = false
+        player:subscribe(function(state)
+            if state == "stopped" and not swapped then
+                swapped = true
+                session:play(other)
+            end
+        end)
+        backend.status = { state = "error", error = "drop" }
+        assert_.nil_(advance(1))
+        assert_.equal(other.url, session.item.url)
+        assert_.nil_(session:reconnect_status())
+        assert_.len(0, events)
+        assert_.len(2, backend.plays)
+        advance(10)
+        assert_.len(2, backend.plays)
+    end)
+
+    it("does not emit gave_up when a listener swaps items during give-up teardown", function()
+        local session, backend, player, events, advance = rig{ max_attempts = 0 }
+        start_playing(session, backend, advance)
+        local other = { url = "http://example.com/other.mp3", title = "Other", kind = "stream" }
+        local swapped = false
+        player:subscribe(function(state)
+            if state == "stopped" and not swapped then
+                swapped = true
+                session:play(other)
+            end
+        end)
+        backend.status = { state = "error", error = "drop" }
+        assert_.nil_(advance(1))
+        assert_.equal(other.url, session.item.url)
+        assert_.nil_(session:reconnect_status())
+        assert_.len(0, events)
+    end)
+
+    it("does not emit failed when a listener swaps items during fatal teardown", function()
+        local session, backend, player, events, advance = rig()
+        assert_.truthy(session:play(STREAM))
+        local other = { url = "http://example.com/other.mp3", title = "Other", kind = "stream" }
+        local swapped = false
+        player:subscribe(function(state)
+            if state == "stopped" and not swapped then
+                swapped = true
+                session:play(other)
+            end
+        end)
+        backend.status = { state = "error", error = "bad stream", fatal = "1" }
+        assert_.nil_(advance(1))
+        assert_.equal(other.url, session.item.url)
+        assert_.len(0, events)
+    end)
+
+    it("does not emit slept when a listener swaps items during sleep teardown", function()
+        local session, backend, player, events, advance = rig()
+        start_playing(session, backend, advance)
+        assert_.truthy(session:set_sleep(1))
+        local other = { url = "http://example.com/other.mp3", title = "Other", kind = "stream" }
+        local swapped = false
+        player:subscribe(function(state)
+            if state == "stopped" and not swapped then
+                swapped = true
+                session:play(other)
+            end
+        end)
+        assert_.nil_(advance(60))
+        assert_.equal(other.url, session.item.url)
+        assert_.len(0, events)
+    end)
 end)

@@ -175,15 +175,20 @@ function Session:_retry(now, err)
     if not self.backoff:allows(attempt) then
         local attempts = self.attempts
         self:_end()
+        -- A player listener may have started a new item during teardown.
+        if self.item ~= nil then return nil end
         self.gave_up = { attempts = attempts, error = err }
         self:_emit("gave_up", { attempts = attempts, error = err })
         return "gave_up"
     end
+    local item = self.item
     self.attempts = attempt
     -- Whatever is left of the dropped attempt goes now: a pipeline still
     -- buffering in the background would be killed by the next play anyway,
     -- and until then it is a process and a socket doing nothing useful.
     self:_stop_player()
+    -- A player listener may have stopped the session or started a new item.
+    if self.item ~= item then return nil end
     local delay = self.backoff:delay(attempt)
     self.pending = { at = now + delay, attempt = attempt, error = err }
     self.attempt_started = nil
@@ -201,6 +206,7 @@ function Session:tick()
     if self.sleep:is_active() then
         if self.sleep:tick(self.player) == "expired" then
             self:_end()
+            if self.item ~= nil then return nil end
             self:_emit("slept")
             return "slept"
         end
@@ -255,6 +261,7 @@ function Session:tick()
         if fatal or not self.played or not is_stream then
             -- Never played, or a file that ended: nothing to reconnect to.
             self:_end()
+            if self.item ~= nil then return nil end
             if state == "error" then
                 self:_emit("failed", {
                     error = err,
