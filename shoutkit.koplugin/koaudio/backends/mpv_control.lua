@@ -23,6 +23,7 @@ local command_path = os.getenv("KOAUDIO_COMMAND")
 local item_kind = os.getenv("KOAUDIO_KIND") or "stream"
 
 local last_seq = 0
+local stopping = false
 
 --- A value for the key=value status file. Stream metadata (ICY titles above
 -- all) and error strings come from the network: a newline in one would start a
@@ -33,7 +34,7 @@ local function clean(value)
 end
 
 local function write_status()
-    if not status_path then return end
+    if not status_path or stopping then return end
     local metadata = mp.get_property_native("metadata") or {}
     local idle = mp.get_property_bool("core-idle")
     local paused = mp.get_property_bool("pause")
@@ -86,7 +87,9 @@ local function apply(verb, arg)
     elseif verb == "toggle" then
         mp.set_property_bool("pause", not mp.get_property_bool("pause"))
     elseif verb == "stop" then
+        stopping = true
         mp.commandv("quit")
+        return
     elseif verb == "volume" then
         local n = finite_number(arg)
         if n then
@@ -109,7 +112,7 @@ local function apply(verb, arg)
 end
 
 local function poll_commands()
-    if not command_path then return end
+    if not command_path or stopping then return end
     local f = io.open(command_path, "r")
     if not f then return end
     local content = f:read("*a") or ""
@@ -121,6 +124,7 @@ local function poll_commands()
         if seq and seq > last_seq then
             last_seq = seq
             apply(verb, arg)
+            if stopping then break end
         end
     end
 end

@@ -29,6 +29,7 @@ local specs = {
     "player_spec",
     "util_spec",
     "mpv_headers_spec",
+    "mpv_control_spec",
     "gstreamer_spec",
     "session_spec",
     "codecs_spec",
