@@ -841,4 +841,43 @@ describe("GStreamer control script pause, resume, and seek", function()
 
         os.remove(mp3_path)
     end)
+
+    it("computes dd skip without overflowing OFFSET * BYTE_RATE in gst_control.sh", function()
+        local mp3_path = scratch_dir() .. "/ctl-skip-overflow.mp3"
+        local dd_args_path = scratch_dir() .. "/ctl-skip-dd-args"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+        os.remove(dd_args_path)
+
+        with_control("file-skip-overflow", {
+            kind = "file",
+            url = mp3_path,
+            start = "9999999999",
+            byte_rate = "9999999999",
+            extra_env = { FAKE_MP3 = mp3_path, DD_ARGS = dd_args_path },
+            gst_launch = "#!/bin/sh\ncat >/dev/null\nexec sleep 30\n",
+        }, function(ctx)
+            local dd_stub = ctx.dir .. "/bin/dd"
+            write_executable(dd_stub, "#!/bin/sh\n"
+                .. "case \"$*\" in\n"
+                .. "  *skip=*) printf '%s\\n' \"$@\" > \"$DD_ARGS\"; exit 0 ;;\n"
+                .. "  *) for a in \"$@\"; do case \"$a\" in of=*) cp \"$FAKE_MP3\" \"${a#of=}\"; exit 0 ;; esac; done ;;\n"
+                .. "esac\n")
+            -- Re-trigger start_pipeline via seek_to once the dd stub is installed.
+            wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            os.remove(dd_args_path)
+            append_cmd(ctx.cmd_path, 1, "seek_to 9999999999")
+            local args = ""
+            for _ = 1, 30 do
+                args = Util.read_file(dd_args_path) or ""
+                if args ~= "" then break end
+                os.execute("sleep 0.1")
+            end
+            assert_.contains(args, "skip=24414062495117187\n")
+        end)
+
+        os.remove(mp3_path)
+        os.remove(dd_args_path)
+    end)
 end)

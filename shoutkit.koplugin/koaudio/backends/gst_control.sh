@@ -307,7 +307,13 @@ start_pipeline() {
             # pipe. Byte-accurate only for constant bitrate, which is what the
             # caller's byte rate assumes; mpegaudioparse resynchronises to the
             # next frame header, so a mid-frame landing costs at most one frame.
-            skip=$(( OFFSET * BYTE_RATE / 4096 ))
+            # Decompose by 4096 so OFFSET * BYTE_RATE cannot overflow signed
+            # 32-bit (ARM devices) or 64-bit shell arithmetic.
+            q_o=$(( OFFSET / 4096 ))
+            r_o=$(( OFFSET % 4096 ))
+            q_r=$(( BYTE_RATE / 4096 ))
+            r_r=$(( BYTE_RATE % 4096 ))
+            skip=$(( q_o * q_r * 4096 + q_o * r_r + r_o * q_r + (r_o * r_r) / 4096 ))
             spawn "dd if=$url bs=4096 skip=$skip 2>/dev/null | gst-launch-1.0 -q fdsrc fd=0 ! $chain"
         else
             OFFSET=0
