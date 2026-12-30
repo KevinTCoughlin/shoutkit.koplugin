@@ -73,6 +73,13 @@ local function split_tags(tags)
     return out
 end
 
+--- A count field as a finite, non-negative whole number; anything else is 0.
+local function count_field(value)
+    value = tonumber(value)
+    if not value or value ~= value or value < 0 or value == math.huge then return 0 end
+    return math.floor(value)
+end
+
 --- Builds a Station from one Radio-Browser search result.
 -- Returns nil for a record with nothing playable, so callers can filter with
 -- a single pass and never carry an unplayable row into the UI.
@@ -95,9 +102,9 @@ function Station.from_api(record)
         countrycode = text_field(record.countrycode),
         language = text_field(record.language),
         codec = text_field(record.codec),
-        bitrate = tonumber(record.bitrate) or 0,
-        votes = tonumber(record.votes) or 0,
-        clickcount = tonumber(record.clickcount) or 0,
+        bitrate = count_field(record.bitrate),
+        votes = count_field(record.votes),
+        clickcount = count_field(record.clickcount),
         -- 1 means the directory's own checker last reached it. A 0 here is the
         -- single best predictor of a station that will not play.
         working = record.lastcheckok == 1,
@@ -153,13 +160,6 @@ function Station:serialize()
         votes = self.votes, clickcount = self.clickcount,
         working = self.working, is_hls = self.is_hls,
     }
-end
-
---- A saved count as a finite, non-negative whole number; anything else is 0.
-local function count_field(value)
-    value = tonumber(value)
-    if not value or value ~= value or value < 0 or value == math.huge then return 0 end
-    return math.floor(value)
 end
 
 --- Rebuilds a Station from a saved record, or returns nil.

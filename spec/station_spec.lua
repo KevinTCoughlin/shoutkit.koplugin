@@ -50,6 +50,25 @@ describe("Station.from_api", function()
         assert_.nil_(Station.from_api(record{ stationuuid = "" }).uuid)
         assert_.nil_(Station.from_api(record{ stationuuid = 123 }).uuid)
     end)
+
+    it("normalizes negative, non-finite, and fractional numeric fields like deserialize", function()
+        for _, bad in ipairs({ -64, 0 / 0, "nan", math.huge, -math.huge, "inf", "1e999", "abc" }) do
+            local station = Station.from_api(record{
+                bitrate = bad,
+                votes = bad,
+                clickcount = bad,
+            })
+            assert_.equal(0, station.bitrate, "bitrate for " .. tostring(bad))
+            assert_.equal(0, station.votes, "votes for " .. tostring(bad))
+            assert_.equal(0, station.clickcount, "clickcount for " .. tostring(bad))
+            assert_.equal("US \194\183 MP3 \194\183 jazz, smooth jazz, blues", station:describe())
+        end
+        local frac = Station.from_api(record{ bitrate = 128.9, votes = 10.7, clickcount = "5.8" })
+        assert_.equal(128, frac.bitrate)
+        assert_.equal(10, frac.votes)
+        assert_.equal(5, frac.clickcount)
+        assert_.contains(frac:describe(), "MP3 128k")
+    end)
 end)
 
 describe("Station:describe", function()
