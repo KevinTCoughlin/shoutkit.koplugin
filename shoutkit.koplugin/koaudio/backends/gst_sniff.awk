@@ -134,9 +134,10 @@ function classify(   start, i, l1, l2, first) {
 {
     N = 0
     for (i = 1; i <= NF; i++) {
-        v = $i + 0
         # Anything that is not a byte makes the line unreadable; say so
         # rather than guess.
+        if ($i !~ /^[0-9]+$/) { N = -1; break }
+        v = $i + 0
         if (v < 0 || v > 255 || v != int(v)) { N = -1; break }
         B[N++] = v
     }

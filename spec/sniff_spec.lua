@@ -61,6 +61,17 @@ describe("Codec sniffer verdicts", function()
         local tricky = Frames.run(Frames.mpeg, 6, { fill = 0xF1 })
         assert_.equal("mp3", Frames.classify({ tricky }, TMP)[1])
     end)
+
+    it("returns unknown when an input line contains non-numeric tokens", function()
+        local awk_script = (debug.getinfo(1, "S").source:match("@?(.*/)") or "./")
+            .. "../shoutkit.koplugin/koaudio/backends/gst_sniff.awk"
+        local cmd = "printf '79 103 103 83 garbage\\n102 76 97 67 abc\\n' | awk -f "
+            .. Util.shell_escape(awk_script)
+        local pipe = assert(io.popen(cmd, "r"))
+        local out = pipe:read("*a") or ""
+        pipe:close()
+        assert_.equal("unknown\nunknown\n", out)
+    end)
 end)
 
 --- A scratch directory per scenario, with stand-ins for gst-launch-1.0 and
