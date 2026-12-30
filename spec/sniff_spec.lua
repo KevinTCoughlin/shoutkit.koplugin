@@ -375,5 +375,35 @@ describe("Control script pause, resume, seek and log sanitization", function()
         assert_.contains(final.error or "", "pipeline failed")
     end)
 
+    it("stops processing queued commands in the same batch after stop", function()
+        local dir = rig("stop-breaks-batch")
+        local first = dir .. "/first.mp3"
+        local second = dir .. "/second.mp3"
+        write_file(first, "")
+        write_file(second, "")
+        local calls = dir .. "/gst-calls"
+        local gst_path = dir .. "/bin/gst-launch-1.0"
+        write_file(gst_path, "#!/bin/sh\necho \"$*\" >> " .. Util.shell_escape(calls) .. "\nsleep 2\n")
+        os.execute("chmod +x " .. Util.shell_escape(gst_path))
+
+        local base = dir .. "/player"
+        write_file(base .. ".command", "1 stop\n2 volume 12\n3 loadfile " .. second .. "\n")
+        os.execute(string.format(
+            "PATH=%s:$PATH STUB_DIR=%s KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s "
+            .. "KOAUDIO_LOG=%s KOAUDIO_URL=%s KOAUDIO_KIND=file KOAUDIO_VOLUME=70 "
+            .. "KOAUDIO_SINK=fakesink KOAUDIO_FETCH=none sh %s >/dev/null 2>&1",
+            Util.shell_escape(dir .. "/bin"), Util.shell_escape(dir),
+            Util.shell_escape(base .. ".status"), Util.shell_escape(base .. ".command"),
+            Util.shell_escape(base .. ".log"), Util.shell_escape(first),
+            Util.shell_escape(CONTROL)))
+
+        local final = Util.parse_status(Util.read_file(base .. ".status")) or {}
+        local invoked = Util.read_file(calls) or ""
+        assert_.equal("stopped", final.state)
+        assert_.equal("1", final.seq)
+        assert_.equal("70", final.volume)
+        assert_.falsy(invoked:find("second.mp3", 1, true), "loadfile ran after stop: " .. invoked)
+    end)
+
     os.execute("rm -rf " .. Util.shell_escape(ROOT))
 end)
