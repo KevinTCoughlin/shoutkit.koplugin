@@ -62,6 +62,7 @@ function NowPlaying.new(opts)
         on_toggle_favourite = opts.on_toggle_favourite,
         dialog = nil,
         last_text = nil,
+        last_paused = nil,
     }, NowPlaying)
 end
 
@@ -286,6 +287,7 @@ function NowPlaying:show()
     -- Remembered, so the first poll does not repaint an unchanged screen: on
     -- e-ink that second paint is a visible flash a second after opening.
     self.last_text = self:_status_text()
+    self.last_paused = self.player.state == "paused"
     self.dialog = ButtonDialog:new{
         title = self.last_text,
         title_align = "center",
@@ -296,15 +298,17 @@ function NowPlaying:show()
     return self
 end
 
---- Repaints only when the text changed, so an unchanging stream does not
--- flash the screen once a second. `force` is for a button whose label changed
--- on its own. Holds off while the sleep chooser is open, since repainting
--- would raise this dialog over it.
+--- Repaints only when the text or Pause/Resume button state changed, so an
+-- unchanging stream does not flash the screen once a second. `force` is for a
+-- button whose label changed on its own. Holds off while the sleep chooser is
+-- open, since repainting would raise this dialog over it.
 function NowPlaying:refresh(force)
     if not self.dialog or self.chooser then return end
     local text = self:_status_text()
-    if text == self.last_text and not force then return end
+    local paused = self.player.state == "paused"
+    if text == self.last_text and paused == self.last_paused and not force then return end
     self.last_text = text
+    self.last_paused = paused
 
     UIManager:close(self.dialog)
     self.dialog = ButtonDialog:new{
