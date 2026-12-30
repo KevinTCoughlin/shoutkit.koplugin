@@ -18,6 +18,8 @@ local Transport = {}
 Transport.__index = Transport
 
 local DEFAULT_TIMEOUT = 20
+local MAX_REDIRECTS = 10
+local REDIRECT_CODES = { [301] = true, [302] = true, [303] = true, [307] = true, [308] = true }
 
 --- Quotes a string for safe use as a single POSIX shell word.
 local function shell_escape(s)
@@ -143,10 +145,76 @@ end
 local KoreaderTransport = {}
 KoreaderTransport.__index = KoreaderTransport
 
+local function remove_dot_segments(path)
+    local input, output = path, {}
+    while input ~= "" do
+        if input:sub(1, 3) == "../" then
+            input = input:sub(4)
+        elseif input:sub(1, 2) == "./" then
+            input = input:sub(3)
+        elseif input:sub(1, 3) == "/./" then
+            input = input:sub(3)
+        elseif input == "/." then
+            input = "/"
+        elseif input:sub(1, 4) == "/../" then
+            input = input:sub(4)
+            output[#output] = nil
+        elseif input == "/.." then
+            input = "/"
+            output[#output] = nil
+        elseif input == "." or input == ".." then
+            input = ""
+        else
+            local segment = input:match("^/?[^/]*")
+            output[#output + 1] = segment
+            input = input:sub(#segment + 1)
+        end
+    end
+    return table.concat(output)
+end
+
+--- Resolves a redirect `location` against `base` (RFC 3986 basics) without
+-- discarding control characters or whitespace so http_scheme() still rejects them.
+local function resolve_redirect(base, location)
+    if location:match("^%a[%w+.-]*:") then return location end
+    if location:find("[%c%s]") then return location end
+    local b_scheme, b_rest = base:match("^([Hh][Tt][Tt][Pp][Ss]?):(.*)$")
+    if not b_scheme then return location end
+    b_rest = b_rest:gsub("#.*$", "")
+    local b_query
+    local bq = b_rest:find("?", 1, true)
+    if bq then b_query, b_rest = b_rest:sub(bq + 1), b_rest:sub(1, bq - 1) end
+    if b_rest:sub(1, 2) ~= "//" then return location end
+    local slash = b_rest:find("/", 3, true)
+    local b_authority = b_rest:sub(3, (slash or #b_rest + 1) - 1)
+    local b_path = slash and b_rest:sub(slash) or ""
+
+    local loc = location:gsub("#.*$", "")
+    if loc:sub(1, 2) == "//" then
+        return b_scheme .. ":" .. loc
+    end
+    local r_query
+    local rq = loc:find("?", 1, true)
+    if rq then r_query, loc = loc:sub(rq + 1), loc:sub(1, rq - 1) end
+
+    local path, query
+    if loc == "" then
+        path = b_path
+        query = r_query or b_query
+    elseif loc:sub(1, 1) == "/" then
+        path = remove_dot_segments(loc)
+        query = r_query
+    else
+        local merged = (b_path == "" and ("/" .. loc)) or ((b_path:match("^(.*/)") or "") .. loc)
+        path = remove_dot_segments(merged)
+        query = r_query
+    end
+    return b_scheme .. "://" .. b_authority .. path .. (query and ("?" .. query) or "")
+end
+
 function KoreaderTransport:get(url, opts)
     opts = opts or {}
-    local scheme = http_scheme(url)
-    if not scheme then return nil, "unsupported protocol" end
+    if not http_scheme(url) then return nil, "unsupported protocol" end
     local timeout = parse_timeout(opts.timeout)
     if not timeout then return nil, "invalid timeout" end
     if not valid_headers(opts.headers) then return nil, "invalid header" end
@@ -155,28 +223,56 @@ function KoreaderTransport:get(url, opts)
     if not valid_header_value(user_agent) then return nil, "invalid header" end
     local ltn12 = require("ltn12")
     local socketutil = require("socketutil")
-    local client = scheme == "https" and require("ssl.https") or require("socket.http")
 
     local headers = { ["User-Agent"] = user_agent }
     for name, value in pairs(opts.headers or {}) do headers[name] = value end
 
-    local sink = {}
+    -- Follow redirects here rather than relying on luasocket, which cannot
+    -- cross schemes (http -> https) and skips http_scheme() validation.
+    local current, redirects, last_code = url, 0, nil
     socketutil:set_timeout(timeout, timeout)
-    local called_ok, ok, code = pcall(client.request, {
-        url = url,
-        method = "GET",
-        headers = headers,
-        sink = ltn12.sink.table(sink),
-    })
-    socketutil:reset_timeout()
-
-    if not called_ok then return nil, tostring(ok or "request failed") end
-    if not ok then return nil, tostring(code or "request failed") end
-    code = tonumber(code)
-    if not code or code < 200 or code >= 300 then
-        return nil, "HTTP " .. tostring(code), code
+    while true do
+        local scheme = http_scheme(current)
+        if not scheme then
+            socketutil:reset_timeout()
+            return nil, "unsupported protocol", last_code
+        end
+        local client = scheme == "https" and require("ssl.https") or require("socket.http")
+        local sink = {}
+        local called_ok, ok, code, response_headers = pcall(client.request, {
+            url = current,
+            method = "GET",
+            headers = headers,
+            sink = ltn12.sink.table(sink),
+            redirect = false,
+        })
+        if not called_ok then
+            socketutil:reset_timeout()
+            return nil, tostring(ok or "request failed")
+        end
+        if not ok then
+            socketutil:reset_timeout()
+            return nil, tostring(code or "request failed")
+        end
+        code = tonumber(code)
+        local location = code and REDIRECT_CODES[code]
+            and type(response_headers) == "table" and response_headers["location"]
+        if type(location) == "string" and location ~= "" then
+            if redirects >= MAX_REDIRECTS then
+                socketutil:reset_timeout()
+                return nil, "too many redirects", code
+            end
+            redirects = redirects + 1
+            last_code = code
+            current = resolve_redirect(current, location)
+        else
+            socketutil:reset_timeout()
+            if not code or code < 200 or code >= 300 then
+                return nil, "HTTP " .. tostring(code), code
+            end
+            return table.concat(sink), nil, code
+        end
     end
-    return table.concat(sink), nil, code
 end
 
 --- `kind` is "auto", "curl", "koreader", or a table implementing `get`.
