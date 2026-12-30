@@ -33,12 +33,24 @@ function SleepTimer.new(opts)
         clock = opts.clock or os.time,
         fade_seconds = opts.fade_seconds or SleepTimer.FADE_SECONDS,
         deadline = nil,
+        last_now = nil,
         fade_length = 0,
         -- The volume when the fade began, restored afterwards so the next
         -- station does not start silent.
         fade_base = nil,
         last_set = nil,
     }, SleepTimer)
+end
+
+--- Current clock time, rebasing any active deadline if the wall clock jumped
+-- backward so remaining time never inflates past what was left.
+function SleepTimer:_now()
+    local now = self.clock()
+    if self.deadline and self.last_now and now < self.last_now then
+        self.deadline = now + math.max(0, self.deadline - self.last_now)
+    end
+    self.last_now = now
+    return now
 end
 
 --- Starts, or restarts, the timer. Returns false for a duration that is not a
@@ -51,7 +63,9 @@ function SleepTimer:start(minutes, player)
     -- Restarting mid-fade puts the volume back first.
     self:_restore(player)
     local seconds = minutes * 60
-    self.deadline = self.clock() + seconds
+    local now = self.clock()
+    self.last_now = now
+    self.deadline = now + seconds
     self.fade_length = math.min(self.fade_seconds, seconds)
     return true
 end
@@ -63,7 +77,8 @@ end
 --- Seconds left, or nil when the timer is off. Never negative.
 function SleepTimer:remaining()
     if not self.deadline then return nil end
-    return math.max(0, self.deadline - self.clock())
+    local now = self:_now()
+    return math.max(0, self.deadline - now)
 end
 
 --- Whole minutes left, rounded up, for display: "1 min" stays up until the
@@ -91,6 +106,7 @@ end
 function SleepTimer:cancel(player)
     self:_restore(player)
     self.deadline = nil
+    self.last_now = nil
     self.fade_length = 0
 end
 

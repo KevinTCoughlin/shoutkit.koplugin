@@ -853,4 +853,29 @@ describe("Session wall-clock rollback", function()
         assert_.nil_(advance(1))
         assert_.equal(0, session.attempts)
     end)
+
+    it("rebases sleep timer deadline and preserves fade when the clock rolls back", function()
+        local session, backend, player, _events, advance, clock = rig{ volume = 60 }
+        start_playing(session, backend, advance)
+        assert_.truthy(session:set_sleep(1))
+        advance(30)
+        local faded = player.volume
+        assert_.truthy(faded < 60, "expected fade to have lowered volume")
+        assert_.equal(30, session.sleep:remaining())
+
+        -- Simulate wall-clock rollback mid-fade.
+        clock.now = clock.now - 3600
+        assert_.equal(30, session.sleep:remaining())
+        assert_.equal(1, session:sleep_minutes())
+        assert_.equal(1, session:next_wake())
+        assert_.equal(faded, player.volume)
+
+        -- Timer keeps fading and expires after the remaining 30 seconds.
+        advance(29)
+        assert_.equal("playing", player.state)
+        assert_.truthy(player.volume < faded, "expected fade to continue after rollback")
+        assert_.equal("slept", advance(1))
+        assert_.equal("stopped", player.state)
+        assert_.equal(60, player.volume)
+    end)
 end)
