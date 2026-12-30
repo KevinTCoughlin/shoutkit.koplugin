@@ -375,5 +375,47 @@ describe("Control script pause, resume, seek and log sanitization", function()
         assert_.contains(final.error or "", "pipeline failed")
     end)
 
+    it("ignores commands queued after stop in the same command batch", function()
+        local dir = rig("stop-halts-batch")
+        local mp3 = dir .. "/episode.mp3"
+        local m4a = dir .. "/bad.m4a"
+        write_file(mp3, Frames.run(Frames.mpeg, 40))
+        write_file(m4a, "\0\0\0\32ftypM4A " .. string.rep("\0", 4000))
+        local gst_path = dir .. "/bin/gst-launch-1.0"
+        write_file(gst_path, "#!/bin/sh\nsleep 10\n")
+        os.execute("chmod +x " .. Util.shell_escape(gst_path))
+
+        local base = dir .. "/player"
+        write_file(base .. ".command", "")
+        os.execute(string.format(
+            "PATH=%s:$PATH STUB_DIR=%s KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s "
+            .. "KOAUDIO_LOG=%s KOAUDIO_URL=%s KOAUDIO_KIND=file "
+            .. "KOAUDIO_SINK=fakesink KOAUDIO_FETCH=none "
+            .. "sh %s >/dev/null 2>&1 & echo $! > %s",
+            Util.shell_escape(dir .. "/bin"), Util.shell_escape(dir),
+            Util.shell_escape(base .. ".status"), Util.shell_escape(base .. ".command"),
+            Util.shell_escape(base .. ".log"), Util.shell_escape(mp3),
+            Util.shell_escape(CONTROL), Util.shell_escape(base .. ".pid")))
+        local run = { dir = dir, base = base, pid = tonumber((Util.read_file(base .. ".pid") or ""):match("%d+")) }
+
+        local playing = wait_for(run, function(s) return s.state == "playing" end, 4)
+        assert_.equal("playing", playing.state)
+
+        -- Write stop and a follow-up loadfile atomically so both are read in one pass.
+        local batch_tmp = base .. ".command.tmp"
+        write_file(batch_tmp, "1 stop\n2 loadfile " .. m4a .. "\n")
+        assert(os.rename(batch_tmp, base .. ".command"))
+
+        for _ = 1, 50 do
+            if not Util.pid_alive(run.pid) then break end
+            os.execute("sleep 0.1")
+        end
+        if Util.pid_alive(run.pid) then os.execute("kill " .. run.pid .. " 2>/dev/null") end
+
+        local final = read_status(run) or {}
+        assert_.equal("stopped", final.state)
+        assert_.nil_(final.error)
+    end)
+
     os.execute("rm -rf " .. Util.shell_escape(ROOT))
 end)
