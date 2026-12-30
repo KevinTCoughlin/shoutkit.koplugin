@@ -213,16 +213,20 @@ function Session:tick()
         return nil
     end
 
+    local item = self.item
     if self.pending then
         if now < self.pending.at then return nil end
         self.pending = nil
         self.attempt_started = now
-        local ok, err = self.player:play(copy(self.item))
+        local ok, err = self.player:play(copy(item))
+        -- A player listener may have stopped the session or started a new item.
+        if self.item ~= item then return nil end
         if not ok then return self:_retry(now, err) end
         return nil
     end
 
     local state = self.player:tick()
+    if self.item ~= item then return nil end
 
     if state == "playing" then
         if not self.played then self.played = true end
