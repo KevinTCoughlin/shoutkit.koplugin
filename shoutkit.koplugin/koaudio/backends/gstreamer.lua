@@ -346,6 +346,7 @@ function GstBackend:play(item, opts)
     local f = io.open(self.command_path, "w")
     if f then f:close() end
     os.remove(self.status_path)
+    os.remove(self.pid_path)
     self.seq = 0
 
     local volume = math.floor(Util.clamp(finite_number(opts.volume) or finite_number(self.volume) or 70, 0, 100))
