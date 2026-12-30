@@ -54,10 +54,14 @@ end
 local function stream_url(value)
     if type(value) ~= "string" then return nil end
     value = trim(value)
-    local scheme = value:match("^(%a[%w+.-]*)://[^/%s?#:@]")
-    scheme = scheme and scheme:lower()
-    if scheme ~= "http" and scheme ~= "https" and scheme ~= "rtsp" then return nil end
     if value:find("%c") then return nil end
+    local scheme, authority = value:match("^(%a[%w+.-]*)://([^/?#]+)")
+    if not scheme or not authority:match("^[^/%s?#:@]") or authority:find("%s") then return nil end
+    scheme = scheme:lower()
+    if scheme ~= "http" and scheme ~= "https" and scheme ~= "rtsp" then return nil end
+    local hostport = authority:gsub("^.*@", "")
+    local host = hostport:match("^(%[[%x:%.]+%])") or (hostport:sub(1, 1) ~= "[" and hostport:match("^([^:]+)"))
+    if not host or host == "" then return nil end
     return value
 end
 Station.stream_url = stream_url

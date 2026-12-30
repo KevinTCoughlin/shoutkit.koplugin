@@ -21,6 +21,10 @@ describe("Transport protocol restrictions", function()
                 "http://#frag",
                 "http://:8080/live",
                 "http://@example.org/live",
+                "http://user@/live",
+                "http://user:pass@:8080/live",
+                "https://user@[]/live",
+                "http://[]/live",
                 "-H",
             }) do
                 local body, get_err = curl:get(url)
@@ -164,6 +168,10 @@ describe("Transport protocol restrictions", function()
                 "http://#frag",
                 "http://:8080/live",
                 "http://@example.org/live",
+                "http://user@/live",
+                "http://user:pass@:8080/live",
+                "https://user@[]/live",
+                "http://[]/live",
             }) do
                 local body, get_err = client:get(url)
                 assert_.nil_(body, "expected nil body for " .. url)
@@ -505,6 +513,8 @@ describe("Transport protocol restrictions", function()
                 "file:///etc/passwd",
                 "ftp://evil.example/a.pls",
                 "http://?token=1",
+                "http://user@/live",
+                "http://user:pass@:8080/live",
                 "https://evil.example/\r\nX: 1",
             }) do
                 routes = {
