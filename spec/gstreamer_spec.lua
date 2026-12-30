@@ -130,15 +130,17 @@ describe("GStreamer byte-rate arithmetic", function()
         assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = -math.huge })
         assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = -10 })
         assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = 1e-308 })
+        assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = 1e-20 })
+        assert_.equal(0, GstBackend._byte_rate{ url = path, kind = "file", duration = 1e-8 })
         os.remove(path)
     end)
 
-    it("refuses to seek when byte_rate is non-finite", function()
+    it("refuses to seek when byte_rate is non-finite or exceeds control limit", function()
         local b = backend()
         b.pid = 1
         b.item = { url = "/tmp/x.mp3", kind = "file" }
         os.remove(b.command_path)
-        for _, bad in ipairs({ 0 / 0, math.huge, -math.huge }) do
+        for _, bad in ipairs({ 0 / 0, math.huge, -math.huge, 1e10, 1e23 }) do
             b.byte_rate = bad
             local ok, why = b:seek(10)
             assert_.falsy(ok)
@@ -148,6 +150,28 @@ describe("GStreamer byte-rate arithmetic", function()
             assert_.truthy(why_to and why_to:match("duration"))
         end
         assert_.equal("", Util.read_file(b.command_path) or "")
+    end)
+
+    it("clamps oversized item.position to the control script 10-digit limit in play()", function()
+        local b = backend()
+        b.sink = "fakesink"
+        local real_execute = os.execute
+        local captured = nil
+        os.execute = function(cmd)
+            captured = cmd
+            local f = io.open(b.pid_path, "w")
+            if f then f:write("12345\n") f:close() end
+            return 0
+        end
+        local ok, call_ok, err = pcall(function()
+            return b:play({ url = "/tmp/x.mp3", kind = "file", position = 1e25 })
+        end)
+        os.execute = real_execute
+        b.pid = nil
+        assert_.truthy(ok, tostring(call_ok))
+        assert_.truthy(call_ok, tostring(err))
+        assert_.truthy(captured and captured:find("KOAUDIO_START=9999999999", 1, true),
+            "expected clamped KOAUDIO_START=9999999999, got: " .. tostring(captured))
     end)
 end)
 
