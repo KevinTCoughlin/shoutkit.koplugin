@@ -161,6 +161,21 @@ describe("Player subscribers", function()
         assert_.equal(1, count)
     end)
 
+    it("does not let a repeated unsubscribe remove a later listener", function()
+        local player = player_with{ { state = "playing" } }
+        local seen = {}
+        local unsub_first = player:subscribe(function() seen[#seen + 1] = "first" end)
+        unsub_first()
+        local unsub_second = player:subscribe(function() seen[#seen + 1] = "second" end)
+        unsub_first()
+        player:play{ url = "http://x/s" }
+        assert_.deep_equal({ "second" }, seen)
+        unsub_second()
+        seen = {}
+        player:tick()
+        assert_.deep_equal({}, seen)
+    end)
+
     it("does not start the backend when a listener stops during opening", function()
         local player, backend = player_with()
         local stopped = false
