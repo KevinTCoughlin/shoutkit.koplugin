@@ -68,7 +68,8 @@ function Session.new(opts)
         attempt_started = nil,
         playing_since = nil,
         gave_up = nil,       -- { attempts =, error = } after giving up
-        _own_stop = false,
+        _own_stop = 0,
+        _sleep_token = 0,
     }, Session)
     -- Someone stopping the player directly, rather than through the session,
     -- is still a user's stop, and it still wins -- even with a retry pending.
@@ -76,7 +77,7 @@ function Session.new(opts)
     -- reports "stopped" by itself leaves the item, so the two cannot be
     -- confused, and the session's own stops are flagged.
     self.player:subscribe(function(state)
-        if state == "stopped" and self.player.item == nil and not self._own_stop then
+        if state == "stopped" and self.player.item == nil and self._own_stop == 0 then
             self:_reset()
             self.sleep:cancel(self.player)
         end
@@ -85,9 +86,10 @@ function Session.new(opts)
 end
 
 function Session:_stop_player()
-    self._own_stop = true
-    self.player:stop()
-    self._own_stop = false
+    self._own_stop = self._own_stop + 1
+    local ok, err = pcall(self.player.stop, self.player)
+    self._own_stop = self._own_stop - 1
+    if not ok then error(err, 0) end
 end
 
 function Session:_emit(name, detail)
@@ -129,24 +131,29 @@ end
 --- Stops at the user's request. Cancels the sleep timer and any pending
 -- reconnect; nothing restarts playback after this except another `play`.
 function Session:stop()
-    self:_reset()
-    self:_stop_player()
-    self.sleep:cancel(self.player)
+    self:_end()
     return true
 end
 
 --- Ends the session without the user asking (timer, give-up, failure).
 function Session:_end()
+    local sleep_token = self._sleep_token
     self:_reset()
     self:_stop_player()
-    self.sleep:cancel(self.player)
+    -- A player listener may have started a new sleep timer or item during stop().
+    if self._sleep_token == sleep_token then
+        self.sleep:cancel(self.item == nil and self.player or nil)
+    end
 end
 
 function Session:set_sleep(minutes)
-    return self.sleep:start(minutes, self.player)
+    local ok = self.sleep:start(minutes, self.player)
+    if ok then self._sleep_token = self._sleep_token + 1 end
+    return ok
 end
 
 function Session:cancel_sleep()
+    self._sleep_token = self._sleep_token + 1
     self.sleep:cancel(self.player)
 end
 
