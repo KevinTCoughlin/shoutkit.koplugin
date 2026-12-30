@@ -379,6 +379,9 @@ local function with_control(name, opts, fn)
     if opts.curl then
         write_executable(bin .. "/curl", opts.curl)
     end
+    if opts.dd then
+        write_executable(bin .. "/dd", opts.dd)
+    end
 
     local status_path = dir .. "/ctl.status"
     local cmd_path = dir .. "/ctl.command"
@@ -856,5 +859,52 @@ describe("GStreamer control script pause, resume, and seek", function()
         end)
 
         os.remove(mp3_path)
+    end)
+
+    it("avoids dd skip overflow and clamps overflowing forward seek targets", function()
+        local mp3_path = scratch_dir() .. "/ctl-seek-overflow.mp3"
+        local dd_args_path = scratch_dir() .. "/ctl-dd-args"
+        local f = assert(io.open(mp3_path, "wb"))
+        f:write(Frames.run(Frames.mpeg, 60))
+        f:close()
+        os.remove(dd_args_path)
+
+        local dd_pipe = io.popen("command -v dd")
+        local real_dd = dd_pipe and (dd_pipe:read("*l") or "") or "/bin/dd"
+        if dd_pipe then dd_pipe:close() end
+        if real_dd == "" then real_dd = "/bin/dd" end
+        local capture_dd = "#!/bin/sh\ncase \"$*\" in\n"
+            .. "*skip=*) printf '%s\\n' \"$@\" > \"$DD_ARGS\" ;;\n"
+            .. "esac\nexec " .. Util.shell_escape(real_dd) .. " \"$@\"\n"
+        local capture_gst = "#!/bin/sh\nexec sleep 30\n"
+
+        with_control("file-skip-overflow", {
+            kind = "file",
+            url = mp3_path,
+            start = "9999999999",
+            byte_rate = "1000000000",
+            extra_env = { DD_ARGS = dd_args_path },
+            dd = capture_dd,
+            gst_launch = capture_gst,
+        }, function(ctx)
+            local dd_args = ""
+            for _ = 1, 30 do
+                dd_args = Util.read_file(dd_args_path) or ""
+                if dd_args ~= "" then break end
+                os.execute("sleep 0.1")
+            end
+            assert_.contains(dd_args, "skip=2441406249755859")
+
+            local s = wait_status(ctx.status_path, function(st) return st.state == "playing" end)
+            assert_.equal("playing", s and s.state)
+            append_cmd(ctx.cmd_path, 1, "seek 100")
+            s = wait_status(ctx.status_path, function(st) return tonumber(st.seq) == 1 and st.state == "playing" end, 25)
+            local elapsed = tonumber(s and s.elapsed) or -1
+            assert_.truthy(elapsed >= 9999999999,
+                "overflowing forward seek must clamp instead of resetting to 0, got " .. tostring(elapsed))
+        end)
+
+        os.remove(mp3_path)
+        os.remove(dd_args_path)
     end)
 end)
