@@ -712,4 +712,89 @@ describe("Session reentrant stops", function()
         assert_.equal("error", player.state)
         assert_.len(0, backend.plays)
     end)
+
+    it("preserves a sleep timer started reentrantly during stop() or teardown", function()
+        local session, _backend, player, _events, advance = rig()
+        start_playing(session, _backend, advance)
+        assert_.truthy(session:set_sleep(15))
+        local restarted = false
+        player:subscribe(function(state)
+            if state == "stopped" and not restarted then
+                restarted = true
+                -- Same duration at the same clock tick as the old timer.
+                session:set_sleep(15)
+            end
+        end)
+        session:stop()
+        assert_.equal(15, session:sleep_minutes())
+        assert_.truthy(session:is_active())
+
+        local session2, backend2, player2, _events2, advance2 = rig()
+        start_playing(session2, backend2, advance2)
+        assert_.truthy(session2:set_sleep(1))
+        local other = { url = "http://example.com/other.mp3", title = "Other", kind = "stream" }
+        local swapped = false
+        player2:subscribe(function(state)
+            if state == "stopped" and not swapped then
+                swapped = true
+                session2:play(other)
+                session2:set_sleep(20)
+            end
+        end)
+        assert_.nil_(advance2(60))
+        assert_.equal(other.url, session2.item.url)
+        assert_.equal(20, session2:sleep_minutes())
+    end)
+
+    it("cancels an old fading sleep timer without raising volume on a reentrantly started stream", function()
+        local session, backend, player, events, advance = rig{ volume = 60 }
+        start_playing(session, backend, advance)
+        assert_.truthy(session:set_sleep(1))
+        advance(59)
+        local faded = player.volume
+        assert_.truthy(faded < 60)
+
+        local other = { url = "http://example.com/other.mp3", title = "Other", kind = "stream" }
+        local swapped = false
+        player:subscribe(function(state)
+            if state == "stopped" and not swapped then
+                swapped = true
+                session:play(other)
+            end
+        end)
+        assert_.nil_(advance(1))
+        assert_.equal(other.url, session.item.url)
+        assert_.equal(faded, player.volume)
+        assert_.nil_(session:sleep_minutes())
+        assert_.len(0, events)
+
+        -- The expired old timer must not fire on the next tick and stop `other`.
+        backend.status = { state = "playing" }
+        assert_.nil_(advance(1))
+        assert_.equal(other.url, session.item.url)
+        assert_.equal("playing", player.state)
+    end)
+
+    it("keeps _own_stop active across nested stop() calls in player listeners", function()
+        local backend = fake_backend()
+        local player = Player.new{ backend_instance = backend, volume = 60 }
+        local session
+        local nested = false
+        player:subscribe(function(state)
+            if state == "stopped" and not nested and session then
+                nested = true
+                session:stop()
+                session:set_sleep(25)
+            end
+        end)
+        session = Session.new{
+            player = player,
+            clock = function() return 1000 end,
+        }
+        assert_.truthy(session:play(STREAM))
+        backend.status = { state = "playing" }
+        session:tick()
+        session:stop()
+        assert_.equal(25, session:sleep_minutes())
+    end)
 end)
