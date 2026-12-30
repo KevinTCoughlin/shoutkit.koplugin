@@ -430,4 +430,112 @@ describe("Transport protocol restrictions", function()
         end
         if not ok then error(err, 0) end
     end)
+
+    it("follows cross-scheme and relative redirects with redirect=false and validates targets", function()
+        local saved_loaded, saved_preload = {}, {}
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            saved_loaded[name] = package.loaded[name]
+            saved_preload[name] = package.preload[name]
+            package.loaded[name] = nil
+        end
+
+        local routes, calls, resets = {}, {}, 0
+        package.preload["ltn12"] = function()
+            return {
+                sink = {
+                    table = function(t)
+                        return function(chunk)
+                            if chunk then t[#t + 1] = chunk end
+                            return 1
+                        end
+                    end,
+                },
+            }
+        end
+        package.preload["socketutil"] = function()
+            return {
+                set_timeout = function() end,
+                reset_timeout = function() resets = resets + 1 end,
+            }
+        end
+        local function make_client(scheme)
+            return {
+                request = function(req)
+                    calls[#calls + 1] = { client = scheme, url = req.url, redirect = req.redirect }
+                    local res = routes[req.url]
+                    if not res then return nil, "unrouted: " .. req.url end
+                    if res.body and req.sink then req.sink(res.body) end
+                    return 1, res.code, res.headers
+                end,
+            }
+        end
+        package.preload["socket.http"] = function() return make_client("http") end
+        package.preload["ssl.https"] = function() return make_client("https") end
+
+        local ok, err = pcall(function()
+            local client = Transport.new("koreader", { user_agent = "test/1.0" })
+
+            -- http -> https -> relative path redirect.
+            routes = {
+                ["http://example.com/dir/start.pls"] = {
+                    code = 301, headers = { location = "HTTPS://example.com/dir/mid.pls" },
+                },
+                ["HTTPS://example.com/dir/mid.pls"] = {
+                    code = 302, headers = { location = "final.pls" },
+                },
+                ["HTTPS://example.com/dir/final.pls"] = {
+                    code = 200, body = "ok-body",
+                },
+            }
+            calls, resets = {}, 0
+            local body, get_err, code = client:get("http://example.com/dir/start.pls")
+            assert_.equal("ok-body", body)
+            assert_.nil_(get_err)
+            assert_.equal(200, code)
+            assert_.len(3, calls)
+            assert_.equal("http", calls[1].client)
+            assert_.equal(false, calls[1].redirect)
+            assert_.equal("https", calls[2].client)
+            assert_.equal(false, calls[2].redirect)
+            assert_.equal("HTTPS://example.com/dir/final.pls", calls[3].url)
+            assert_.equal(1, resets)
+
+            -- Disallowed redirect targets are rejected without requesting them.
+            for _, target in ipairs({
+                "file:///etc/passwd",
+                "ftp://evil.example/a.pls",
+                "http://?token=1",
+                "https://evil.example/\r\nX: 1",
+            }) do
+                routes = {
+                    ["https://example.com/start.pls"] = { code = 302, headers = { location = target } },
+                }
+                calls, resets = {}, 0
+                body, get_err, code = client:get("https://example.com/start.pls")
+                assert_.nil_(body, target)
+                assert_.equal("unsupported protocol", get_err, target)
+                assert_.equal(302, code, target)
+                assert_.len(1, calls, "must not follow redirect to " .. target)
+                assert_.equal(1, resets, target)
+            end
+
+            -- Redirect loops stop at MAX_REDIRECTS (10).
+            routes = {
+                ["https://example.com/loop"] = { code = 302, headers = { location = "https://example.com/loop" } },
+            }
+            calls, resets = {}, 0
+            body, get_err, code = client:get("https://example.com/loop")
+            assert_.nil_(body)
+            assert_.equal("too many redirects", get_err)
+            assert_.equal(302, code)
+            assert_.equal(11, #calls)
+            assert_.equal(1, resets)
+        end)
+
+        for _, name in ipairs({ "ltn12", "socketutil", "ssl.https", "socket.http" }) do
+            package.loaded[name] = saved_loaded[name]
+            package.preload[name] = saved_preload[name]
+        end
+        if not ok then error(err, 0) end
+    end)
 end)
