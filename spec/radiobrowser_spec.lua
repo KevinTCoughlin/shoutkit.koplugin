@@ -228,6 +228,44 @@ describe("RadioBrowser with an unexpected response shape", function()
         assert_.nil_(countries[1].code)
     end)
 
+    it("normalizes non-finite, negative and fractional stationcount values in tags and countries", function()
+        local directory = client{
+            ["/json/tags"] = '[' ..
+                '{"name":"a","stationcount":"nan"},' ..
+                '{"name":"b","stationcount":"inf"},' ..
+                '{"name":"c","stationcount":"-inf"},' ..
+                '{"name":"d","stationcount":-5},' ..
+                '{"name":"e","stationcount":"12.9"},' ..
+                '{"name":"f","stationcount":"bad"}' ..
+                ']',
+            ["/json/countries"] = '[' ..
+                '{"name":"A","stationcount":"nan"},' ..
+                '{"name":"B","stationcount":"inf"},' ..
+                '{"name":"C","stationcount":"-inf"},' ..
+                '{"name":"D","stationcount":-3},' ..
+                '{"name":"E","stationcount":"7.8"},' ..
+                '{"name":"F","stationcount":{}}' ..
+                ']',
+        }
+        local tags = directory:tags()
+        assert_.len(6, tags)
+        assert_.equal(0, tags[1].count)
+        assert_.equal(0, tags[2].count)
+        assert_.equal(0, tags[3].count)
+        assert_.equal(0, tags[4].count)
+        assert_.equal(12, tags[5].count)
+        assert_.equal(0, tags[6].count)
+
+        local countries = directory:countries()
+        assert_.len(6, countries)
+        assert_.equal(0, countries[1].count)
+        assert_.equal(0, countries[2].count)
+        assert_.equal(0, countries[3].count)
+        assert_.equal(0, countries[4].count)
+        assert_.equal(7, countries[5].count)
+        assert_.equal(0, countries[6].count)
+    end)
+
     it("reports a vote failure rather than indexing a number", function()
         local directory = client{ ["/json/vote/"] = "1" }
         local ok, voted, err = pcall(directory.vote, directory, "abc")

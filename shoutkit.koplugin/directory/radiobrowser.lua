@@ -238,6 +238,13 @@ function RadioBrowser:top_voted(limit)
     return self:search{ order = "votes", reverse = true, limit = limit }
 end
 
+--- A count field as a finite, non-negative whole number; anything else is 0.
+local function count_field(value)
+    value = tonumber(value)
+    if not value or value ~= value or value < 0 or value == math.huge then return 0 end
+    return math.floor(value)
+end
+
 --- The directory's tag vocabulary, most-used first, as { name =, count = }.
 function RadioBrowser:tags(limit)
     local records, err = self:request("/json/tags", {
@@ -248,7 +255,7 @@ function RadioBrowser:tags(limit)
     local tags = {}
     for _, record in ipairs(records) do
         if type(record) == "table" and type(record.name) == "string" and record.name ~= "" then
-            tags[#tags + 1] = { name = record.name, count = tonumber(record.stationcount) or 0 }
+            tags[#tags + 1] = { name = record.name, count = count_field(record.stationcount) }
         end
     end
     return tags
@@ -267,7 +274,7 @@ function RadioBrowser:countries()
             countries[#countries + 1] = {
                 name = record.name,
                 code = type(record.iso_3166_1) == "string" and record.iso_3166_1 or nil,
-                count = tonumber(record.stationcount) or 0,
+                count = count_field(record.stationcount),
             }
         end
     end
