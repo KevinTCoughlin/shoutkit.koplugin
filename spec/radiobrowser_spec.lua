@@ -228,6 +228,34 @@ describe("RadioBrowser with an unexpected response shape", function()
         assert_.nil_(countries[1].code)
     end)
 
+    it("normalizes negative, fractional, and non-finite stationcount values", function()
+        local directory = client{
+            ["/json/tags"] = '[{"name":"neg","stationcount":-5},' ..
+                '{"name":"frac","stationcount":12.9},' ..
+                '{"name":"inf","stationcount":"inf"},' ..
+                '{"name":"nan","stationcount":"nan"},' ..
+                '{"name":"ok","stationcount":"7"}]',
+            ["/json/countries"] = '[{"name":"Negland","stationcount":-2},' ..
+                '{"name":"Fracland","stationcount":4.8},' ..
+                '{"name":"Infland","stationcount":"inf"},' ..
+                '{"name":"Nanland","stationcount":"nan"},' ..
+                '{"name":"Okland","stationcount":9}]',
+        }
+        local tags = directory:tags()
+        assert_.equal(0, tags[1].count)
+        assert_.equal(12, tags[2].count)
+        assert_.equal(0, tags[3].count)
+        assert_.equal(0, tags[4].count)
+        assert_.equal(7, tags[5].count)
+
+        local countries = directory:countries()
+        assert_.equal(0, countries[1].count)
+        assert_.equal(4, countries[2].count)
+        assert_.equal(0, countries[3].count)
+        assert_.equal(0, countries[4].count)
+        assert_.equal(9, countries[5].count)
+    end)
+
     it("reports a vote failure rather than indexing a number", function()
         local directory = client{ ["/json/vote/"] = "1" }
         local ok, voted, err = pcall(directory.vote, directory, "abc")
