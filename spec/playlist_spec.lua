@@ -88,6 +88,19 @@ describe("Playlist.parse", function()
 
     it("sniffs the format when the kind is unknown", function()
         assert_.len(1, Playlist.parse("[playlist]\nFile1=http://example.org/a\n"))
+        assert_.len(1, Playlist.parse("\r\n; comment\r\n[PLAYLIST]\r\nFile1=http://example.org/a\r\n"))
+    end)
+
+    it("does not misclassify an M3U mentioning [playlist] as PLS when sniffing", function()
+        local extm3u = table.concat({
+            "#EXTM3U",
+            "#EXTINF:-1,Best [playlist] Radio",
+            "http://example.org/live",
+        }, "\n")
+        assert_.equal("http://example.org/live", Playlist.parse(extm3u)[1])
+        assert_.equal("http://example.org/live", Playlist.parse("# [playlist]\nhttp://example.org/live\n")[1])
+        assert_.equal("http://example.org/live?tag=[playlist]",
+            Playlist.parse("http://example.org/live?tag=[playlist]\n")[1])
     end)
 
     it("does not lose the first entry to a UTF-8 byte-order mark", function()

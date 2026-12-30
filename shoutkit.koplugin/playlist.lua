@@ -131,8 +131,16 @@ function Playlist.parse(body, kind)
     body = strip_bom(body)
     if kind == "pls" then return parse_pls(body) end
     if kind == "m3u" then return parse_m3u(body) end
-    -- Unknown kind: sniff. A PLS always carries a [playlist] header.
-    if body:find("%[[Pp][Ll][Aa][Yy][Ll][Ii][Ss][Tt]%]") then return parse_pls(body) end
+    -- Unknown kind: sniff. A PLS always carries a [playlist] section header
+    -- on its own line (allowing leading blank lines or ; comments); matching
+    -- anywhere in the body misclassified M3U files mentioning "[playlist]".
+    for line in body:gmatch("[^\r\n]+") do
+        line = trim(line)
+        if line ~= "" and line:sub(1, 1) ~= ";" then
+            if line:lower() == "[playlist]" then return parse_pls(body) end
+            break
+        end
+    end
     return parse_m3u(body)
 end
 
