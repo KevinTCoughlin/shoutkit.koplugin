@@ -528,6 +528,7 @@ read_commands() {
         if [ "$seq" -gt "$SEQ" ]; then
             SEQ="$seq"
             apply_command "$verb" "${arg:-}"
+            [ "$WANT_EXIT" = 1 ] && break
         fi
     done < "$COMMAND"
 }
