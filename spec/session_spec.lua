@@ -798,3 +798,59 @@ describe("Session reentrant stops", function()
         assert_.equal(25, session:sleep_minutes())
     end)
 end)
+
+describe("Session wall-clock rollback", function()
+    it("rebases pending reconnect backoff when the clock rolls back", function()
+        local session, backend, _player, _events, advance, clock = rig()
+        start_playing(session, backend, advance)
+        backend.status = { state = "error", error = "drop" }
+        assert_.equal("reconnecting", advance(1))
+        assert_.equal(2, session:next_wake())
+
+        clock.now = clock.now - 3600
+        assert_.equal(2, session:next_wake())
+        advance(0)
+        assert_.len(1, backend.plays)
+        advance(1)
+        assert_.len(1, backend.plays)
+        advance(1)
+        assert_.len(2, backend.plays)
+    end)
+
+    it("rebases connect timeout when the clock rolls back", function()
+        local session, backend, _player, events, advance, clock = rig()
+        start_playing(session, backend, advance)
+        backend.status = { state = "error", error = "drop" }
+        assert_.equal("reconnecting", advance(1))
+        advance(2)
+        backend.status = { state = "buffering" }
+        advance(1)
+
+        clock.now = clock.now - 3600
+        assert_.nil_(advance(0))
+        assert_.equal("connecting", session:reconnect_status().phase)
+        assert_.nil_(advance(Session.CONNECT_TIMEOUT - 1))
+        assert_.equal("reconnecting", advance(1))
+        assert_.equal("timed out connecting", events[#events].detail.error)
+    end)
+
+    it("rebases playing stability window when the clock rolls back", function()
+        local session, backend, _player, events, advance, clock = rig()
+        start_playing(session, backend, advance)
+        backend.status = { state = "error", error = "drop" }
+        assert_.equal("reconnecting", advance(1))
+        advance(2)
+        backend.status = { state = "playing" }
+        assert_.nil_(advance(1))
+        assert_.equal("reconnected", events[#events].name)
+        assert_.equal(1, session.attempts)
+
+        clock.now = clock.now - 3600
+        assert_.nil_(advance(0))
+        assert_.equal(1, session.attempts)
+        assert_.nil_(advance(Session.STABLE_AFTER - 1))
+        assert_.equal(1, session.attempts)
+        assert_.nil_(advance(1))
+        assert_.equal(0, session.attempts)
+    end)
+end)

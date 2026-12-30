@@ -206,7 +206,7 @@ function Session:_retry(now, err)
     -- A player listener may have stopped the session or started a new item.
     if self.item ~= item then return nil end
     local delay = self.backoff:delay(attempt)
-    self.pending = { at = now + delay, attempt = attempt, error = err }
+    self.pending = { at = now + delay, started_at = now, delay = delay, attempt = attempt, error = err }
     self.attempt_started = nil
     self.playing_since = nil
     self:_emit("reconnecting", {
@@ -237,6 +237,10 @@ function Session:tick()
 
     local item = self.item
     if self.pending then
+        if self.pending.started_at and now < self.pending.started_at then
+            self.pending.started_at = now
+            self.pending.at = now + self.pending.delay
+        end
         if now < self.pending.at then return nil end
         self.pending = nil
         self.attempt_started = now
@@ -257,8 +261,9 @@ function Session:tick()
             self:_emit("reconnected", { attempt = self.attempts })
         end
         if self.attempts > 0 then
-            self.playing_since = self.playing_since or now
-            if now - self.playing_since >= self.stable_after then
+            if not self.playing_since or now < self.playing_since then
+                self.playing_since = now
+            elseif now - self.playing_since >= self.stable_after then
                 self.attempts = 0
                 self.playing_since = nil
             end
@@ -292,9 +297,12 @@ function Session:tick()
     end
 
     -- opening or buffering: a reconnect that never gets anywhere is a failure.
-    if self.attempt_started and (state == "opening" or state == "buffering")
-        and now - self.attempt_started >= self.connect_timeout then
-        return self:_retry(now, "timed out connecting")
+    if self.attempt_started and (state == "opening" or state == "buffering") then
+        if now < self.attempt_started then
+            self.attempt_started = now
+        elseif now - self.attempt_started >= self.connect_timeout then
+            return self:_retry(now, "timed out connecting")
+        end
     end
     return nil
 end
@@ -307,7 +315,13 @@ function Session:next_wake()
     local function earliest(seconds)
         if seconds and (not wake or seconds < wake) then wake = seconds end
     end
-    if self.pending then earliest(self.pending.at - now) end
+    if self.pending then
+        if self.pending.started_at and now < self.pending.started_at then
+            earliest(self.pending.delay)
+        else
+            earliest(self.pending.at - now)
+        end
+    end
     earliest(self.sleep:next_wake(self.player))
     if not wake then return nil end
     return math.max(1, wake)
