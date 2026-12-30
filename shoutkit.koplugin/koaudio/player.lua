@@ -191,11 +191,11 @@ function Player:set_volume(level)
     return level
 end
 
---- A rate as a number in [SPEED_MIN, SPEED_MAX], or nil for anything that
--- is not a number (or is NaN).
+--- A rate as a finite number in [SPEED_MIN, SPEED_MAX], or nil for anything
+-- that is not a finite number (NaN, inf, -inf).
 function Player.normalize_speed(rate)
     rate = tonumber(rate)
-    if not rate or rate ~= rate then return nil end
+    if not rate or rate ~= rate or rate == math.huge or rate == -math.huge then return nil end
     if rate < Player.SPEED_MIN then return Player.SPEED_MIN end
     if rate > Player.SPEED_MAX then return Player.SPEED_MAX end
     return rate
