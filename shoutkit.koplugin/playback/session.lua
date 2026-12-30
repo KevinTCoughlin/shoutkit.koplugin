@@ -111,9 +111,18 @@ end
 function Session:play(item)
     self:_reset()
     self.gave_up = nil
+    if type(item) ~= "table" then
+        return self.player:play(item)
+    end
+    local next_item = copy(item)
+    self.item = next_item
     local ok, err = self.player:play(item)
-    if not ok then return false, err end
-    self.item = copy(item)
+    -- A player listener may have stopped the session or started a new item.
+    if self.item ~= next_item then return false, err end
+    if not ok then
+        self.item = nil
+        return false, err
+    end
     return true
 end
 
