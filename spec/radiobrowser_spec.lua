@@ -67,6 +67,25 @@ describe("RadioBrowser:mirrors", function()
             assert_.falsy(url:find("all.api", 1, true), "should not rediscover mirrors")
         end
     end)
+
+    it("refreshes mirrors when the wall clock steps backwards", function()
+        local real_time = os.time
+        local now = 10000
+        os.time = function(t) if t then return real_time(t) end return now end
+        local ok, err = pcall(function()
+            local directory, transport = client{
+                ["all.api.radio-browser.info"] =
+                    '[{"name":"fresh.api.radio-browser.info"}]',
+                ["/json/stations/search"] = STATION_JSON,
+            }
+            now = 9999
+            local mirrors = directory:mirrors()
+            assert_.equal("fresh.api.radio-browser.info", mirrors[1])
+            assert_.len(1, transport.requested)
+        end)
+        os.time = real_time
+        if not ok then error(err, 0) end
+    end)
 end)
 
 describe("RadioBrowser:request", function()
@@ -386,6 +405,19 @@ describe("Votes", function()
         assert_.equal(1, directory.calls, "a vote the directory would refuse is not sent")
 
         clock.now = Votes.COOLDOWN
+        assert_.falsy(votes:recently_voted("uuid-1"))
+        assert_.truthy(votes:vote(directory, STATION))
+        assert_.equal(2, directory.calls)
+    end)
+
+    it("clears the cooldown when the wall clock steps backwards", function()
+        local clock = { now = 1000 }
+        local votes = votes_at(clock)
+        local directory = scripted({ true, "voted" })
+        assert_.truthy(votes:vote(directory, STATION))
+        assert_.truthy(votes:recently_voted("uuid-1"))
+
+        clock.now = 999
         assert_.falsy(votes:recently_voted("uuid-1"))
         assert_.truthy(votes:vote(directory, STATION))
         assert_.equal(2, directory.calls)

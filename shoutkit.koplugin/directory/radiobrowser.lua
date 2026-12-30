@@ -106,8 +106,10 @@ end
 --- The mirror list, in the order this client will try them.
 -- Discovery failure is not an error: we fall back and carry on.
 function RadioBrowser:mirrors()
+    local now = os.time()
     local fresh = self._mirrors_fetched_at
-        and (os.time() - self._mirrors_fetched_at) < self.mirror_ttl
+        and now >= self._mirrors_fetched_at
+        and (now - self._mirrors_fetched_at) < self.mirror_ttl
     if self._mirrors and fresh then return self._mirrors end
 
     local body = self.transport:get(RadioBrowser.DISCOVERY_URL, {
