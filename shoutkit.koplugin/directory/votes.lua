@@ -30,7 +30,8 @@ end
 function Votes:recently_voted(uuid)
     local at = uuid and self.cast[uuid]
     if not at then return false end
-    if self.clock() - at >= Votes.COOLDOWN then
+    local now = self.clock()
+    if now < at or now - at >= Votes.COOLDOWN then
         self.cast[uuid] = nil
         return false
     end
