@@ -52,13 +52,17 @@ local function create_tmp_file()
     return nil
 end
 
---- The lowercase scheme when `url` is http or https with a host and no control
--- characters or whitespace, else nil.
+--- The lowercase scheme when `url` is http or https with a non-empty host and
+-- no control characters or whitespace, else nil.
 local function http_scheme(url)
     if type(url) ~= "string" then return nil end
     if url:find("[%c%s]") then return nil end
-    local scheme = url:match("^([Hh][Tt][Tt][Pp][Ss]?)://[^/%s?#:@]")
-    return scheme and scheme:lower() or nil
+    local scheme, authority = url:match("^([Hh][Tt][Tt][Pp][Ss]?)://([^/?#]+)")
+    if not scheme or not authority:match("^[^/%s?#:@]") then return nil end
+    local hostport = authority:gsub("^.*@", "")
+    local host = hostport:match("^(%[[%x:%.]+%])") or hostport:match("^([^:]+)")
+    if not host or host == "" then return nil end
+    return scheme:lower()
 end
 
 --- A finite positive timeout in seconds, or nil for anything invalid (including

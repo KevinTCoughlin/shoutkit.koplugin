@@ -46,6 +46,9 @@ describe("Station.from_api", function()
             "http:// example.org/live",
             "http://:8080/live",
             "http://@example.org/live",
+            "http://user@",
+            "https://user:pass@/live",
+            "https://user:pass@:8080/live",
         }
         for _, bad in ipairs(hostless) do
             assert_.nil_(Station.stream_url(bad), "stream_url should reject " .. bad)

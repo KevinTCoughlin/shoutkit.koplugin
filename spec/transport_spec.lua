@@ -21,6 +21,9 @@ describe("Transport protocol restrictions", function()
                 "http://#frag",
                 "http://:8080/live",
                 "http://@example.org/live",
+                "http://user@",
+                "https://user:pass@/live",
+                "https://user:pass@:8080/live",
                 "-H",
             }) do
                 local body, get_err = curl:get(url)
@@ -164,6 +167,9 @@ describe("Transport protocol restrictions", function()
                 "http://#frag",
                 "http://:8080/live",
                 "http://@example.org/live",
+                "http://user@",
+                "https://user:pass@/live",
+                "https://user:pass@:8080/live",
             }) do
                 local body, get_err = client:get(url)
                 assert_.nil_(body, "expected nil body for " .. url)
