@@ -112,6 +112,22 @@ describe("mpv: request headers", function()
         os.execute("rm -rf " .. Util.shell_escape(dir))
     end)
 
+    it("ignores a stale pid file when spawning fails and still deletes headers", function()
+        local dir = scratch_dir()
+        local backend = Mpv.new{ runtime_dir = dir }
+        local pid_file = assert(io.open(backend.pid_path, "w"))
+        pid_file:write("4242424\n")
+        pid_file:close()
+        fake_spawn(backend, false, function()
+            local ok, err = backend:play({ url = "https://abs.example/a", kind = "file", headers = HEADERS }, {})
+            assert_.falsy(ok)
+            assert_.contains(err, "failed to start mpv")
+        end)
+        assert_.nil_(backend.pid)
+        assert_.falsy(exists(backend.headers_path), "a failed start with a stale pid file left the headers file")
+        os.execute("rm -rf " .. Util.shell_escape(dir))
+    end)
+
     it("deletes the include file once mpv reports in, when it exits, and at stop", function()
         local dir = scratch_dir()
         local backend = Mpv.new{ runtime_dir = dir }
