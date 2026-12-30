@@ -35,6 +35,31 @@ describe("Station.from_api", function()
         assert_.nil_(Station.from_api("not a table"))
     end)
 
+    it("rejects hostless stream URLs and falls back from broken url_resolved", function()
+        local hostless = {
+            "http://",
+            "https://",
+            "rtsp://",
+            "http:///path",
+            "http://?token=1",
+            "http://#frag",
+            "http:// example.org/live",
+            "http://:8080/live",
+            "http://@example.org/live",
+        }
+        for _, bad in ipairs(hostless) do
+            assert_.nil_(Station.stream_url(bad), "stream_url should reject " .. bad)
+            assert_.nil_(Station.from_api(record{ url_resolved = bad, url = bad }),
+                "from_api should drop " .. bad)
+            assert_.nil_(Station.deserialize({ url = bad }),
+                "deserialize should reject " .. bad)
+            local fallback = Station.from_api(record{ url_resolved = bad })
+            assert_.equal("http://example.org/original", fallback.url,
+                "from_api should fall back to url from " .. bad)
+        end
+        assert_.equal("https://[::1]:8080/live", Station.stream_url("https://[::1]:8080/live"))
+    end)
+
     it("splits and trims tags into a list", function()
         assert_.deep_equal({ "jazz", "smooth jazz", "blues" }, Station.from_api(record()).tags)
         assert_.deep_equal({}, Station.from_api(record{ tags = "" }).tags)
