@@ -551,3 +551,33 @@ describe("Session and a backend that says retrying is pointless", function()
         assert_.equal("reconnecting", events[#events].name)
     end)
 end)
+
+describe("Session reentrant stops", function()
+    it("does not crash when a player listener stops during error handling", function()
+        local session, backend, player, events, advance = rig()
+        assert_.truthy(session:play(STREAM))
+        player:subscribe(function(state)
+            if state == "error" then player:stop() end
+        end)
+        backend.status = { state = "error", error = "boom" }
+        assert_.nil_(advance(1))
+        assert_.falsy(session:is_active())
+        assert_.len(0, events)
+    end)
+
+    it("does not reschedule a reconnect when a listener stops during retry play", function()
+        local session, backend, player, events, advance = rig()
+        start_playing(session, backend, advance)
+        backend.status = { state = "error", error = "drop" }
+        assert_.equal("reconnecting", advance(1))
+
+        backend.fail_play = "no network"
+        player:subscribe(function(state)
+            if state == "opening" then player:stop() end
+        end)
+        assert_.nil_(advance(2))
+        assert_.falsy(session:is_active())
+        assert_.nil_(session:reconnect_status())
+        assert_.equal("reconnecting", event_names(events))
+    end)
+end)
