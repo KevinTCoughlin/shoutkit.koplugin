@@ -72,6 +72,7 @@ function Player.new(opts)
         volume = normalize_volume(opts.volume) or 70,
         speed = Player.normalize_speed(opts.speed) or 1,
         listeners = {},
+        _next_listener = 0,
         _play_token = 0,
     }, Player)
 
@@ -116,9 +117,10 @@ end
 --- Registers a callback invoked on every state or metadata change.
 -- Returns an unsubscribe function.
 function Player:subscribe(listener)
-    self.listeners[#self.listeners + 1] = listener
-    local index = #self.listeners
-    return function() self.listeners[index] = nil end
+    local id = (self._next_listener or 0) + 1
+    self._next_listener = id
+    self.listeners[id] = listener
+    return function() self.listeners[id] = nil end
 end
 
 function Player:_emit()
