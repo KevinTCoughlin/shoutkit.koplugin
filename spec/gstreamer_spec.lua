@@ -100,6 +100,30 @@ describe("GStreamer seeking", function()
         assert_.equal(55, b.volume)
         assert_.equal("", Util.read_file(b.command_path) or "")
     end)
+
+    it("clamps seek and seek_to offsets to gst_control.sh 10-digit limit without scientific notation", function()
+        local b = backend()
+        b.pid = 1
+        b.item = { url = "/tmp/x.mp3", kind = "file" }
+        b.byte_rate = 16000
+        os.remove(b.command_path)
+        assert_.truthy(b:seek(1e12))
+        assert_.truthy(b:seek(-1e12))
+        assert_.truthy(b:seek(1e20))
+        assert_.truthy(b:seek_to(1e12))
+        assert_.truthy(b:seek_to(-50))
+        assert_.truthy(b:seek(-0.0))
+        local written = Util.read_file(b.command_path) or ""
+        assert_.equal(
+            "1 seek 9999999999\n"
+            .. "2 seek -9999999999\n"
+            .. "3 seek 9999999999\n"
+            .. "4 seek_to 9999999999\n"
+            .. "5 seek_to 0\n"
+            .. "6 seek 0\n",
+            written
+        )
+    end)
 end)
 
 describe("GStreamer byte-rate arithmetic", function()

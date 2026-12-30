@@ -423,12 +423,18 @@ local function seek_refusal(self)
     return nil
 end
 
+local function format_control_int(value)
+    if value == 0 then value = 0 end
+    return string.format("%.0f", value)
+end
+
 function GstBackend:seek(seconds)
     local why = seek_refusal(self)
     if why then return false, why end
     seconds = finite_number(seconds)
     if not seconds then return false, "invalid seek offset" end
-    return self:send("seek", math.floor(seconds))
+    local clamped = math.floor(Util.clamp(seconds, -MAX_CONTROL_INT, MAX_CONTROL_INT))
+    return self:send("seek", format_control_int(clamped))
 end
 
 function GstBackend:seek_to(seconds)
@@ -436,7 +442,8 @@ function GstBackend:seek_to(seconds)
     if why then return false, why end
     seconds = finite_number(seconds)
     if not seconds then return false, "invalid seek offset" end
-    return self:send("seek_to", math.floor(seconds))
+    local clamped = math.floor(Util.clamp(seconds, 0, MAX_CONTROL_INT))
+    return self:send("seek_to", format_control_int(clamped))
 end
 
 --- Non-blocking: one file read, as the interface requires.
