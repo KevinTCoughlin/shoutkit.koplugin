@@ -275,6 +275,8 @@ local function finite_number(value)
     return value
 end
 
+local MAX_CONTROL_INT = 9999999999
+
 --- Bytes per second for a file, from the size on disk and the duration the
 -- caller knows. Constant-bitrate arithmetic: good enough to land within a frame
 -- on a podcast, and the only arithmetic available without decoding the file.
@@ -288,7 +290,7 @@ local function byte_rate(item)
     f:close()
     if not size or size <= 0 then return 0 end
     local rate = finite_number(math.floor(size / duration))
-    if not rate or rate <= 0 then return 0 end
+    if not rate or rate <= 0 or rate > MAX_CONTROL_INT then return 0 end
     return rate
 end
 
@@ -350,8 +352,7 @@ function GstBackend:play(item, opts)
     self.seq = 0
 
     local volume = math.floor(Util.clamp(finite_number(opts.volume) or finite_number(self.volume) or 70, 0, 100))
-    local start_at = math.floor(finite_number(item.position) or 0)
-    if start_at < 0 then start_at = 0 end
+    local start_at = math.floor(Util.clamp(finite_number(item.position) or 0, 0, MAX_CONTROL_INT))
 
     local cmd = string.format(
         "KOAUDIO_STATUS=%s KOAUDIO_COMMAND=%s KOAUDIO_LOG=%s KOAUDIO_URL=%s "
@@ -416,7 +417,7 @@ local function seek_refusal(self)
         return "cannot seek a live stream"
     end
     local rate = finite_number(self.byte_rate)
-    if not rate or rate <= 0 then
+    if not rate or rate <= 0 or rate > MAX_CONTROL_INT then
         return "cannot seek without a known duration for this file"
     end
     return nil
