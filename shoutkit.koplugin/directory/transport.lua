@@ -55,7 +55,7 @@ end
 local function http_scheme(url)
     if type(url) ~= "string" then return nil end
     if url:find("[%c%s]") then return nil end
-    local scheme = url:match("^([Hh][Tt][Tt][Pp][Ss]?)://[^/%s]")
+    local scheme = url:match("^([Hh][Tt][Tt][Pp][Ss]?)://[^/%s?#:@]")
     return scheme and scheme:lower() or nil
 end
 

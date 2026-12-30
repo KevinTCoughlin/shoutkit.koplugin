@@ -16,6 +16,11 @@ describe("Transport protocol restrictions", function()
                 "gopher://example.com/1",
                 "rtsp://example.com/stream",
                 "http://",
+                "http:///path",
+                "http://?token=1",
+                "http://#frag",
+                "http://:8080/live",
+                "http://@example.org/live",
                 "-H",
             }) do
                 local body, get_err = curl:get(url)
@@ -154,6 +159,11 @@ describe("Transport protocol restrictions", function()
                 "ftp://example.com/playlist.pls",
                 "rtsp://example.com/stream",
                 "http://",
+                "http:///path",
+                "http://?token=1",
+                "http://#frag",
+                "http://:8080/live",
+                "http://@example.org/live",
             }) do
                 local body, get_err = client:get(url)
                 assert_.nil_(body, "expected nil body for " .. url)
