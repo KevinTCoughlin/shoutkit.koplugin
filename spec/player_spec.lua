@@ -160,6 +160,63 @@ describe("Player subscribers", function()
         player:tick()
         assert_.equal(1, count)
     end)
+
+    it("does not start the backend when a listener stops during opening", function()
+        local player, backend = player_with()
+        local stopped = false
+        player:subscribe(function(state)
+            if state == "opening" and not stopped then
+                stopped = true
+                player:stop()
+            end
+        end)
+        local ok = player:play{ url = "http://x/s" }
+        assert_.falsy(ok)
+        assert_.equal("stopped", player.state)
+        assert_.nil_(player.item)
+        assert_.falsy(backend.running)
+        for _, call in ipairs(backend.calls) do
+            assert_.truthy(call.verb ~= "play", "backend:play must not run after stop")
+        end
+    end)
+
+    it("does not overwrite a reentrant play started during opening", function()
+        local player, backend = player_with()
+        local first = { url = "http://x/first" }
+        local second = { url = "http://x/second" }
+        local swapped = false
+        player:subscribe(function(state)
+            if state == "opening" and not swapped then
+                swapped = true
+                player:play(second)
+            end
+        end)
+        local ok = player:play(first)
+        assert_.falsy(ok)
+        assert_.equal("opening", player.state)
+        assert_.equal(second, player.item)
+        local plays = {}
+        for _, call in ipairs(backend.calls) do
+            if call.verb == "play" then plays[#plays + 1] = call.arg end
+        end
+        assert_.deep_equal({ "http://x/second" }, plays)
+    end)
+
+    it("does not overwrite state with error if backend:play is interrupted reentrantly", function()
+        local player, backend = player_with()
+        local orig_play = backend.play
+        backend.play = function(self, item, opts)
+            if item.url == "http://x/fail-after-stop" then
+                player:stop()
+                return false, "late error"
+            end
+            return orig_play(self, item, opts)
+        end
+        local ok = player:play{ url = "http://x/fail-after-stop" }
+        assert_.falsy(ok)
+        assert_.equal("stopped", player.state)
+        assert_.nil_(player.item)
+    end)
 end)
 
 describe("Player without a backend", function()

@@ -72,6 +72,7 @@ function Player.new(opts)
         volume = normalize_volume(opts.volume) or 70,
         speed = Player.normalize_speed(opts.speed) or 1,
         listeners = {},
+        _play_token = 0,
     }, Player)
 
     if not self.backend and backend_module then
@@ -146,13 +147,18 @@ function Player:play(item)
     item = item or {}
     item.kind = item.kind or "stream"
 
+    local token = (self._play_token or 0) + 1
+    self._play_token = token
     self.item = item
     self.status = {}
     self:_set_state("opening")
+    -- A listener may have stopped the player or started another item.
+    if self._play_token ~= token then return false, "playback cancelled" end
 
     -- A live stream always plays at 1x: there is nothing ahead to play faster.
     local speed = (item.kind ~= "stream" and self:capabilities().speed) and self.speed or 1
     local ok, err = self.backend:play(item, { volume = self.volume, speed = speed })
+    if self._play_token ~= token then return false, "playback cancelled" end
     if not ok then
         self:_set_state("error", { error = err or "playback failed" })
         return false, err
@@ -161,6 +167,7 @@ function Player:play(item)
 end
 
 function Player:stop()
+    self._play_token = (self._play_token or 0) + 1
     if self.backend then self.backend:stop() end
     self.item = nil
     self:_set_state("stopped", {})

@@ -670,4 +670,46 @@ describe("Session reentrant stops", function()
         assert_.equal(other.url, session.item.url)
         assert_.len(0, events)
     end)
+
+    it("does not resurrect a session when a listener stops during play()", function()
+        local session, backend, player = rig()
+        local stopped = false
+        player:subscribe(function(state)
+            if state == "opening" and not stopped then
+                stopped = true
+                session:stop()
+            end
+        end)
+        assert_.falsy(session:play(STREAM))
+        assert_.falsy(session:is_active())
+        assert_.nil_(session.item)
+        assert_.equal("stopped", player.state)
+        assert_.len(0, backend.plays)
+    end)
+
+    it("does not clobber a swapped item when a listener calls play() during opening", function()
+        local session, backend, player = rig()
+        local other = { url = "http://example.com/other.mp3", title = "Other", kind = "stream" }
+        local swapped = false
+        player:subscribe(function(state)
+            if state == "opening" and not swapped then
+                swapped = true
+                session:play(other)
+            end
+        end)
+        assert_.falsy(session:play(STREAM))
+        assert_.equal(other.url, session.item.url)
+        assert_.deep_equal({ other.url }, backend.plays)
+    end)
+
+    it("handles non-table item in Session:play without raising", function()
+        local session, backend, player = rig()
+        backend.fail_play = "no URL"
+        local ok, err = session:play(nil)
+        assert_.falsy(ok)
+        assert_.equal("no URL", err)
+        assert_.nil_(session.item)
+        assert_.equal("error", player.state)
+        assert_.len(0, backend.plays)
+    end)
 end)
