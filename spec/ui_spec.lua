@@ -223,6 +223,38 @@ describe("Now playing on a backend with live volume and metadata", function()
         assert_.equal(player, np.player)
         np:close()
     end)
+
+    it("updates the Pause/Resume button when toggling or externally pausing while a track title is shown", function()
+        local session, player, clock, backend = playing(MPV_LIKE, { state = "playing", title = "Song A" })
+        local np = screen(session)
+        assert_.equal("Pause", UI:last("ButtonDialog").buttons[1][1].text)
+
+        -- User taps Pause while a title is displayed (status text stays the same).
+        local before = #UI.shown
+        backend.scripted = { { state = "paused", title = "Song A" } }
+        UI:last("ButtonDialog").buttons[1][1].callback()
+        assert_.equal("paused", player.state)
+        assert_.equal(before + 1, #UI.shown)
+        assert_.equal("Resume", UI:last("ButtonDialog").buttons[1][1].text)
+
+        -- Unchanged poll while paused must not repaint again.
+        poll(clock, 2)
+        assert_.equal(before + 1, #UI.shown)
+
+        -- User taps Resume while the same title is displayed.
+        backend.scripted = { { state = "playing", title = "Song A" } }
+        UI:last("ButtonDialog").buttons[1][1].callback()
+        assert_.equal("playing", player.state)
+        assert_.equal(before + 2, #UI.shown)
+        assert_.equal("Pause", UI:last("ButtonDialog").buttons[1][1].text)
+
+        -- External pause reported on poll also updates the button label.
+        backend.scripted = { { state = "paused", title = "Song A" } }
+        poll(clock, 1)
+        assert_.equal("Resume", UI:last("ButtonDialog").buttons[1][1].text)
+        assert_.equal(before + 3, #UI.shown)
+        np:close()
+    end)
 end)
 
 describe("Now playing with a stream that sends cue metadata", function()
