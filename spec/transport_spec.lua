@@ -25,6 +25,14 @@ describe("Transport protocol restrictions", function()
                 "http://user:pass@:8080/live",
                 "https://user@[]/live",
                 "http://[]/live",
+                "http://[:]/live",
+                "http://[::1]evil.com/live",
+                "https://[2001:db8::1]foo:80/live",
+                "http://[::1]:notaport/live",
+                "http://example.com:notaport/live",
+                "http://example.com:99999/live",
+                "http://example.com:0/live",
+                "http://example.com:/live",
                 "-H",
             }) do
                 local body, get_err = curl:get(url)
@@ -172,6 +180,14 @@ describe("Transport protocol restrictions", function()
                 "http://user:pass@:8080/live",
                 "https://user@[]/live",
                 "http://[]/live",
+                "http://[:]/live",
+                "http://[::1]evil.com/live",
+                "https://[2001:db8::1]foo:80/live",
+                "http://[::1]:notaport/live",
+                "http://example.com:notaport/live",
+                "http://example.com:99999/live",
+                "http://example.com:0/live",
+                "http://example.com:/live",
             }) do
                 local body, get_err = client:get(url)
                 assert_.nil_(body, "expected nil body for " .. url)

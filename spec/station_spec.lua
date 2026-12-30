@@ -51,6 +51,14 @@ describe("Station.from_api", function()
             "rtsp://user@/live",
             "https://user@[]/live",
             "http://[]/live",
+            "http://[:]/live",
+            "http://[::1]evil.com/live",
+            "https://[2001:db8::1]foo:80/live",
+            "http://[::1]:notaport/live",
+            "http://example.com:notaport/live",
+            "http://example.com:99999/live",
+            "http://example.com:0/live",
+            "http://example.com:/live",
         }
         for _, bad in ipairs(hostless) do
             assert_.nil_(Station.stream_url(bad), "stream_url should reject " .. bad)
