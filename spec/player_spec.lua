@@ -106,6 +106,16 @@ describe("Player transport controls", function()
         assert_.equal(42, backend.volume)
     end)
 
+    it("normalizes opts.volume in Player.new", function()
+        assert_.equal(70, Player.new{ backend_instance = NullBackend.new{}, volume = 0 / 0 }.volume)
+        assert_.equal(70, Player.new{ backend_instance = NullBackend.new{}, volume = math.huge }.volume)
+        assert_.equal(70, Player.new{ backend_instance = NullBackend.new{}, volume = -math.huge }.volume)
+        assert_.equal(70, Player.new{ backend_instance = NullBackend.new{}, volume = "abc" }.volume)
+        assert_.equal(0, Player.new{ backend_instance = NullBackend.new{}, volume = -10 }.volume)
+        assert_.equal(100, Player.new{ backend_instance = NullBackend.new{}, volume = 150 }.volume)
+        assert_.equal(80, Player.new{ backend_instance = NullBackend.new{}, volume = "80" }.volume)
+    end)
+
     it("refuses to seek a live stream", function()
         local player = player_with()
         player:play{ url = "http://x/s", kind = "stream" }

@@ -35,6 +35,22 @@ Player.STATES = {
 Player.SPEED_MIN = 0.25
 Player.SPEED_MAX = 4
 
+local function finite_number(value)
+    value = tonumber(value)
+    if not value or value ~= value or value == math.huge or value == -math.huge then
+        return nil
+    end
+    return value
+end
+
+local function normalize_volume(value)
+    value = finite_number(value)
+    if not value then return nil end
+    if value < 0 then return 0 end
+    if value > 100 then return 100 end
+    return value
+end
+
 function Player.new(opts)
     opts = opts or {}
 
@@ -53,7 +69,7 @@ function Player.new(opts)
         state = "stopped",
         item = nil,
         status = {},
-        volume = opts.volume or 70,
+        volume = normalize_volume(opts.volume) or 70,
         speed = Player.normalize_speed(opts.speed) or 1,
         listeners = {},
     }, Player)
@@ -172,18 +188,9 @@ function Player:toggle()
     return false
 end
 
-local function finite_number(value)
-    value = tonumber(value)
-    if not value or value ~= value or value == math.huge or value == -math.huge then
-        return nil
-    end
-    return value
-end
-
 function Player:set_volume(level)
-    level = finite_number(level)
+    level = normalize_volume(level)
     if not level then return self.volume end
-    if level < 0 then level = 0 elseif level > 100 then level = 100 end
     self.volume = level
     if self.backend and self.backend.set_volume then
         self.backend:set_volume(level)
