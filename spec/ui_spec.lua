@@ -255,6 +255,34 @@ describe("Now playing on a backend with live volume and metadata", function()
         assert_.equal(before + 3, #UI.shown)
         np:close()
     end)
+
+    it("repaints Vote button when the vote cooldown expires while open", function()
+        local Votes = require("directory.votes")
+        local session, _player, clock = playing(MPV_LIKE, { state = "playing", title = "Song A" })
+        local votes = Votes.new{ clock = function() return clock.now end }
+        local st = station("vote-1", "MP3")
+        local directory = { vote = function() return true, "ok" end }
+        assert_.truthy(votes:vote(directory, st))
+
+        UI:reset()
+        local np = NowPlaying.new{
+            session = session,
+            config = Config.new(),
+            station = st,
+            votes = votes,
+            on_vote = function() end,
+        }:show()
+        assert_.equal("Voted", UI:last("ButtonDialog").buttons[3][2].text)
+        assert_.falsy(UI:last("ButtonDialog").buttons[3][2].enabled)
+
+        local before = #UI.shown
+        clock.now = clock.now + Votes.COOLDOWN
+        poll(clock, 1)
+        assert_.equal(before + 1, #UI.shown)
+        assert_.equal("Vote", UI:last("ButtonDialog").buttons[3][2].text)
+        assert_.truthy(UI:last("ButtonDialog").buttons[3][2].enabled)
+        np:close()
+    end)
 end)
 
 describe("Now playing with a stream that sends cue metadata", function()

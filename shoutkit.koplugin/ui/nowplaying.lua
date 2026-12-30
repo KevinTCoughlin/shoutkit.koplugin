@@ -63,6 +63,7 @@ function NowPlaying.new(opts)
         dialog = nil,
         last_text = nil,
         last_paused = nil,
+        last_voted = nil,
     }, NowPlaying)
 end
 
@@ -218,13 +219,19 @@ function NowPlaying:_poll_interval()
     return math.max(POLL_INTERVAL, interval)
 end
 
-function NowPlaying:_buttons()
+function NowPlaying:_is_voted()
+    local uuid = self.station and self.station.uuid
+    local can_vote = self.on_vote ~= nil and type(uuid) == "string" and uuid ~= ""
+    return (can_vote and self.votes ~= nil and self.votes:recently_voted(uuid)) and true or false
+end
+
+function NowPlaying:_buttons(voted)
     local player = self.player
     local is_favourite = self.config:is_favourite(self.station)
     local minutes = self.session:sleep_minutes()
     local uuid = self.station and self.station.uuid
     local can_vote = self.on_vote ~= nil and type(uuid) == "string" and uuid ~= ""
-    local voted = can_vote and self.votes ~= nil and self.votes:recently_voted(uuid)
+    if voted == nil then voted = self:_is_voted() end
 
     return {
         {
@@ -288,17 +295,18 @@ function NowPlaying:show()
     -- e-ink that second paint is a visible flash a second after opening.
     self.last_text = self:_status_text()
     self.last_paused = self.player.state == "paused"
+    self.last_voted = self:_is_voted()
     self.dialog = ButtonDialog:new{
         title = self.last_text,
         title_align = "center",
-        buttons = self:_buttons(),
+        buttons = self:_buttons(self.last_voted),
     }
     UIManager:show(self.dialog)
     self:_schedule_poll()
     return self
 end
 
---- Repaints only when the text or Pause/Resume button state changed, so an
+--- Repaints only when the text or Pause/Resume/Vote button state changed, so an
 -- unchanging stream does not flash the screen once a second. `force` is for a
 -- button whose label changed on its own. Holds off while the sleep chooser is
 -- open, since repainting would raise this dialog over it.
@@ -306,15 +314,19 @@ function NowPlaying:refresh(force)
     if not self.dialog or self.chooser then return end
     local text = self:_status_text()
     local paused = self.player.state == "paused"
-    if text == self.last_text and paused == self.last_paused and not force then return end
+    local voted = self:_is_voted()
+    if text == self.last_text and paused == self.last_paused and voted == self.last_voted and not force then
+        return
+    end
     self.last_text = text
     self.last_paused = paused
+    self.last_voted = voted
 
     UIManager:close(self.dialog)
     self.dialog = ButtonDialog:new{
         title = text,
         title_align = "center",
-        buttons = self:_buttons(),
+        buttons = self:_buttons(voted),
     }
     UIManager:show(self.dialog)
 end
